@@ -1,12 +1,13 @@
 # Installing `wifi-watchdog`: Wi-Fi recovery for a frame that drops off the network
 
-`wifi-watchdog` brings the frame back on Wi-Fi after a drop. It covers three cases:
+`wifi-watchdog` brings the frame back on Wi-Fi after a drop. It covers four cases:
 
 | Case | What the script does |
 |---|---|
 | Screen asleep (night mode), Wi-Fi dropped | A "dark wake": wakes the screen with the backlight off so Android scans again. Back in 1 to 2 minutes instead of about 20. |
 | Screen awake, gateway unreachable for 180 s | Restarts Wi-Fi (`svc wifi disable`, then `enable`). At most 3 times per hour. |
 | Screen awake, frame on the wrong access point (optional) | Restarts Wi-Fi at once. At most 2 times per hour. Needs `PREFERRED_BSSID`. |
+| Android locked the saved network out for 5 minutes (`TEMPORARY_DISABLED`) | Clears the lockout at the first failed ping, then restarts Wi-Fi (screen awake) or does a dark wake (screen asleep). At most 6 times per hour. |
 
 ## Background
 
@@ -32,6 +33,16 @@ With the screen awake, a second fault exists: the Realtek `8723cs` driver can st
 
 On a mesh network with two or more nodes, a third pattern appeared on the reference frame: the stalls began while the frame sat on the weaker node, about 50 minutes after a roam to it. A pin in the router app did not keep the frame on the good node. The optional wrong-access-point check handles this: when the BSSID differs from `PREFERRED_BSSID`, the script restarts Wi-Fi, and the frame reconnects to the stronger node.
 
+A fourth fault is in Android itself. When the access point rejects about 5 association attempts in a row, Android 8.1 marks the saved network `TEMPORARY_DISABLED` and does not connect to it for 5 minutes. `svc wifi disable`/`enable` and a screen wake do not clear this. On the reference frame, the driver sometimes reports a false low signal (`lastRssi=-95` while the real signal is about -45). Android then roams to a second mesh node, the mesh rejects the frame there, and the rejections start the lockout. You can see it in `adb shell dumpsys wifi | grep setNetworkSelectionStatus`. The script clears it with `IWifiManager.enableNetwork(netId, false)`:
+
+```
+su 1000 -c "service call wifi 16 i32 <netId> i32 0"
+```
+
+The call must run as the system user (uid 1000). As root (uid 0), Android refuses it (`WifiConfigManager: UID 0 does not have permission to update configuration`), because the network was created by another app. The reply `Parcel(00000000 00000001 ...)` means success.
+
+CAUTION: Transaction 16 is `enableNetwork` in AOSP `IWifiManager.aidl` of Android 8.1 (`android-8.1.0_r1`). 15 is `removeNetwork`, which deletes the saved network, and then the frame has no Wi-Fi and no network ADB. On another Android version, check the method order of that version's `IWifiManager.aidl` before you use the call.
+
 ## What it does
 
 `wifi-watchdog.rc` starts `/system/etc/wifi-watchdog.sh` as a background init `service` after boot. It is not an `exec`, because an `exec` blocks all later boot actions until it exits, and this script never exits.
@@ -41,15 +52,16 @@ The script:
 1. Waits 120 seconds after boot.
 2. Pings the gateway every 30 seconds, and logs each roam (`roam: BSSID a -> b`).
 3. Does nothing if Wi-Fi is off in Android, or if the gateway answers.
-4. Screen awake and 180 seconds of failed pings: `svc wifi disable`, 3 seconds, `svc wifi enable`, then waits up to 30 seconds for the gateway. At most 3 times per hour (`/data/local/tmp/wifi-watchdog.restarts`), so a real outage causes no restart loop.
-5. Screen awake and `PREFERRED_BSSID` set, and the frame is on another BSSID: the same restart, with its own limit of 2 per hour (`/data/local/tmp/wifi-watchdog.wrongunit`). If the preferred access point is down, the frame stays on the other one and the limit stops a loop. When this limit is reached, the checks of steps 3 and 4 still run, so a stall on the other access point still gets its restart. A BSSID of all zeros means no link and is not an access point.
-6. Screen asleep and 2 failed pings in a row (about 60 seconds): a dark wake.
+4. Gateway unreachable and a saved network is `TEMPORARY_DISABLED` in `dumpsys wifi`: clears the lockout (see above), then restarts Wi-Fi if the screen is awake, or does a dark wake if it sleeps (no dark wake near the night-mode wake time). At most 6 times per hour (`/data/local/tmp/wifi-watchdog.lockouts`). When this limit is reached, the other steps still run.
+5. Screen awake and 180 seconds of failed pings: `svc wifi disable`, 3 seconds, `svc wifi enable`, then waits up to 30 seconds for the gateway. At most 3 times per hour (`/data/local/tmp/wifi-watchdog.restarts`), so a real outage causes no restart loop.
+6. Screen awake and `PREFERRED_BSSID` set, and the frame is on another BSSID: the same restart, with its own limit of 2 per hour (`/data/local/tmp/wifi-watchdog.wrongunit`). If the preferred access point is down, the frame stays on the other one and the limit stops a loop. When this limit is reached, the other checks still run, so a stall on the other access point still gets its restart. A BSSID of all zeros means no link and is not an access point.
+7. Screen asleep and 2 failed pings in a row (about 60 seconds): a dark wake.
    1. Saves `screen_brightness` to `/data/local/tmp/wifi-watchdog.brightness`, then sets it to `1`.
    2. Wakes the screen (`KEYCODE_WAKEUP`).
    3. Writes `0` to the backlight each time Android turns it on.
    4. Waits up to 30 seconds for the gateway.
    5. Puts the screen back to sleep, then restores `screen_brightness`.
-7. Waits 270 seconds after a dark wake, then tries again if the frame is still offline.
+8. Waits 270 seconds after a dark wake, then tries again if the frame is still offline. If the wake itself ended in a lockout, it does not wait: the next check clears the lockout.
 
 The script skips the dark wake from 3 minutes before until 2 minutes after the night-mode wake time. It reads that time from `/data/data/dev.aoframe/files/night-mode.json`. Without this, the app's own wake could fire during a dark wake, and the script would put the screen back to sleep for the whole day.
 
@@ -118,7 +130,11 @@ wifi stall for 180s, screen awake: svc wifi disable/enable (BSSID before: 00:11:
 wifi restart: gateway reachable after 5s (BSSID after: 00:11:22:33:44:55)
 frame on wrong unit (00:11:22:33:44:66), screen awake: svc wifi disable/enable (BSSID before: 00:11:22:33:44:66)
 dark wake: gateway reachable after 3s
+android lockout of network 0 cleared (enableNetwork)
+android lockout cleared, screen awake: svc wifi disable/enable (BSSID before: none)
 ```
+
+If the log shows `enableNetwork failed`, the reply after it tells why. Check `adb logcat -d | grep WifiConfigManager`.
 
 ## Remove
 
@@ -145,4 +161,6 @@ The install adds two files and changes no other file.
 - **A dark wake can wake the app.** The app sees a normal screen wake and sleep.
 - **A long outage causes a dark wake about every 5 minutes.** Each one takes less than about 35 seconds.
 - **The wrong-access-point restart drops the link for about 5 seconds.**
+- **The lockout clear uses a fixed binder transaction number (16).** It is correct for Android 8.1 only. A wrong number can call another Wi-Fi method, for example `removeNetwork` (15). Check the AIDL before you use the script on another Android version.
+- **The lockout clear needs `su` to switch to uid 1000** (`su 1000 -c`). SuperSU does this. If your `su` cannot, the log shows `enableNetwork failed` and the other recovery steps still run.
 - **An OTA update can remove the files.** Do the install again after the update.

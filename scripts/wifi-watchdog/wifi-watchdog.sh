@@ -34,6 +34,8 @@ RESTARTS=${RESTARTS:-/data/local/tmp/wifi-watchdog.restarts}
 PREFERRED_BSSID=""                            # OPTIONAL: BSSID of the access point the frame should stay on, e.g. 00:11:22:33:44:55. Empty = feature off.
 MAX_WRONG_UNIT_RESTARTS_PER_HOUR=2           # if the preferred access point is down, do not loop
 WRONG_UNIT_RESTARTS=${WRONG_UNIT_RESTARTS:-/data/local/tmp/wifi-watchdog.wrongunit}
+MAX_LOCKOUT_CLEARS_PER_HOUR=6                # Android network lockouts cleared per hour (see clear_lockout)
+LOCKOUT_CLEARS=${LOCKOUT_CLEARS:-/data/local/tmp/wifi-watchdog.lockouts}
 
 log() {
     # Keep the log small: start a new one at 64 KB.
@@ -101,31 +103,38 @@ current_bssid() {
     echo "${b:-none}"
 }
 
-# Restart Wi-Fi when a stall lasts long with the screen awake.
-# Allowed at most MAX_RESTARTS_PER_HOUR times; the times are kept in $RESTARTS.
-# $1 = reason for the log, $2 = file with the restart times, $3 = limit per hour.
-# Returns 1 (and does nothing) when the limit is reached.
-wifi_restart() {
-    reason=$1
-    file=$2
-    limit=$3
+# Number of the times in file $1 that are less than one hour old. Rewrites
+# the file with only those times.
+recent_count() {
     now=$(date +%s)
     kept=""
     count=0
-    for t in $(cat $file 2>/dev/null); do
+    for t in $(cat $1 2>/dev/null); do
         if [ $((now - t)) -lt 3600 ]; then
             kept="$kept $t"
             count=$((count + 1))
         fi
     done
-    if [ $count -ge $limit ]; then
-        log "$reason, restart limit reached ($count in the last hour): no action"
-        echo $kept > $file
+    echo $kept > $1
+    echo $count
+}
+
+# Hourly limit for an action. $1 = reason for the log, $2 = file with the
+# action times, $3 = limit per hour. Records the time and returns 0 when the
+# action may run; logs and returns 1 when the limit is reached.
+under_limit() {
+    n=$(recent_count $2)
+    if [ $n -ge $3 ]; then
+        log "$1, restart limit reached ($n in the last hour): no action"
         return 1
     fi
-    echo "$kept $now" > $file
-    before=$(current_bssid)
-    log "$reason, screen awake: svc wifi disable/enable (BSSID before: $before)"
+    echo "$(cat $2) $(date +%s)" > $2
+}
+
+# svc wifi disable/enable, then wait up to WAKE_TIMEOUT s for the gateway.
+# Screen awake only: it does nothing while the screen sleeps. $1 = reason.
+restart_wifi() {
+    log "$1, screen awake: svc wifi disable/enable (BSSID before: $(current_bssid))"
     svc wifi disable
     sleep 3
     svc wifi enable
@@ -140,6 +149,43 @@ wifi_restart() {
     else
         log "wifi restart: gateway reachable after ${i}s (BSSID after: $(current_bssid))"
     fi
+}
+
+# Restart Wi-Fi within an hourly limit. $1 = reason for the log, $2 = file
+# with the restart times, $3 = limit per hour. Returns 1 (and does nothing)
+# when the limit is reached.
+wifi_restart() {
+    under_limit "$1" $2 $3 || return 1
+    restart_wifi "$1"
+}
+
+# Android lockout: after about 5 association rejections in a row, Android 8.1
+# marks the saved network TEMPORARY_DISABLED and does not connect to it for
+# 5 minutes. svc wifi disable/enable and a screen wake do not clear this.
+# On the reference frame, a roam to a mesh node that rejects the frame starts
+# it. Prints the network ID of a locked-out saved network, or nothing.
+# (The ID line starts with "* " for the current network and "- " for a
+# disabled one.)
+locked_out_network() {
+    dumpsys wifi 2>/dev/null | sed -n '/^[-* ]*ID: [0-9]/h; /NetworkSelectionStatus NETWORK_SELECTION_TEMPORARY_DISABLED/{x;s/^[-* ]*ID: \([0-9]*\).*/\1/p;q;}'
+}
+
+# Clear the lockout of network $1 with IWifiManager.enableNetwork(netId,
+# disableOthers=false): transaction 16 on Android 8.1 (AOSP IWifiManager.aidl,
+# android-8.1.0_r1; 15 is removeNetwork, so do not change the number without
+# checking the AIDL of your build). It runs as the system user (uid 1000):
+# Android refuses root (uid 0), because root did not create the network.
+clear_lockout() {
+    r=$(su 1000 -c "service call wifi 16 i32 $1 i32 0" 2>&1)
+    case "$r" in
+        *"00000000 00000001"*) log "android lockout of network $1 cleared (enableNetwork)" ;;
+        *) log "android lockout of network $1: enableNetwork failed: $r" ;;
+    esac
+}
+
+# True when a lockout exists and the hourly limit still allows clearing it.
+lockout_clearable() {
+    [ -n "$(locked_out_network)" ] && [ $(recent_count $LOCKOUT_CLEARS) -lt $MAX_LOCKOUT_CLEARS_PER_HOUR ]
 }
 
 # One check, run every CHECK_INTERVAL seconds by the loop at the end.
@@ -168,6 +214,22 @@ check_once() {
         awake_fails=0
         return
     fi
+    # Android lockout of the saved network: clear it and reconnect at once,
+    # instead of waiting up to 5 minutes. Own hourly limit.
+    net=$(locked_out_network)
+    if [ -n "$net" ] && under_limit "android lockout of network $net" $LOCKOUT_CLEARS $MAX_LOCKOUT_CLEARS_PER_HOUR; then
+        clear_lockout $net
+        fails=0
+        awake_fails=0
+        if ! screen_asleep; then
+            restart_wifi "android lockout cleared"
+        elif near_scheduled_wake; then
+            log "android lockout cleared, scheduled wake is near: no dark wake"
+        else
+            dark_wake
+        fi
+        return
+    fi
     # Long stall with the screen awake: restart Wi-Fi.
     if ! screen_asleep; then
         awake_fails=$((awake_fails + 1))
@@ -187,7 +249,9 @@ check_once() {
         return
     fi
     dark_wake
-    sleep $COOLDOWN
+    # A lockout that started during the wake is cleared at the next check,
+    # not after the cool-down.
+    lockout_clearable || sleep $COOLDOWN
 }
 
 # A test sources this file with WATCHDOG_SOURCE_ONLY=1 and calls the functions.

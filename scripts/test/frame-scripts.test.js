@@ -54,7 +54,24 @@ ping() { [ "$(cat "$SB/gw")" = up ]; }
 dumpsys() {
     case "$1" in
         power) echo "  mWakefulness=$(cat "$SB/wake")" ;;
-        wifi) b=$(cat "$SB/bssid"); [ -n "$b" ] && echo "mWifiInfo SSID: home, BSSID: $b, MAC: x" ;;
+        wifi) b=$(cat "$SB/bssid"); [ -n "$b" ] && echo "mWifiInfo SSID: home, BSSID: $b, MAC: x"
+              # Saved networks as Android 8.1 prints them; $SB/lockout holds the ID of a locked-out one.
+              echo "WifiConfigManager - Configured networks Begin ----"
+              for id in 0 1; do
+                  echo "ID: $id SSID: \"net$id\" PROVIDER-NAME: null BSSID: null"
+                  if [ "$(cat "$SB/lockout" 2>/dev/null)" = "$id" ]; then echo " NetworkSelectionStatus NETWORK_SELECTION_TEMPORARY_DISABLED"
+                  else echo " NetworkSelectionStatus NETWORK_SELECTION_ENABLED"; fi
+              done ;;
+    esac
+}
+# su 1000 -c "service call wifi 16 i32 <id> i32 0" = enableNetwork: clears the lockout.
+su() {
+    call su "$@"
+    case "$1 $3" in
+        "1000 service call wifi 16 i32 "*)
+            if [ -n "$ENABLE_FAILS" ]; then echo "Result: Parcel(00000000 00000000   '........')"; return 0; fi
+            rm -f "$SB/lockout"; [ -n "$GW_ON_ENABLE" ] && echo "$GW_ON_ENABLE" > "$SB/gw"
+            echo "Result: Parcel(00000000 00000001   '........')" ;;
     esac
 }
 settings() {
@@ -81,11 +98,12 @@ svc() {
 `;
 
 /* Fixture object: a temp folder with the fake device state.
- * state: { gw, wake, bssid, wifi_on, brightness, now (s since midnight), files: {name: text} } */
+ * state: { gw, wake, bssid, wifi_on, brightness, now (s since midnight), lockout (network ID), files: {name: text} } */
 function frame(state = {}) {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "frame-scripts-"));
 	const s = { gw: "up", wake: "Awake", bssid: "aa:aa:aa:aa:aa:01", wifi_on: "1", brightness: "80", backlight: "0", now: 12 * 3600, ...state };
 	for (const key of ["gw", "wake", "bssid", "wifi_on", "brightness", "backlight", "now"]) fs.writeFileSync(path.join(dir, key), `${s[key]}\n`);
+	if (s.lockout !== undefined) fs.writeFileSync(path.join(dir, "lockout"), `${s.lockout}\n`);
 	fs.writeFileSync(path.join(dir, "calls"), "");
 	for (const [name, text] of Object.entries(state.files || {})) fs.writeFileSync(path.join(dir, name), text);
 	return {
@@ -121,6 +139,7 @@ async function watchdog(f, body, { vars = {}, env = {} } = {}) {
 			LOG: `${sb}/watchdog.log`,
 			RESTARTS: `${sb}/restarts`,
 			WRONG_UNIT_RESTARTS: `${sb}/wrongunit`,
+			LOCKOUT_CLEARS: `${sb}/lockouts`,
 		},
 	});
 	assert.equal(r.status, 0, r.stderr);
@@ -289,6 +308,101 @@ test("watchdog: on the wrong access point with its limit used up, a gateway stal
 	assert.match(f.log().join("\n"), /wifi stall for 180s/);
 });
 
+const ENABLE_NET = (id) => `su 1000 -c service call wifi 16 i32 ${id} i32 0`;
+
+test("watchdog: lockout parse: the ID of the TEMPORARY_DISABLED network, with or without a '* ' or '- ' prefix, else nothing", opts, async (t) => {
+	const f = frame({ lockout: 1 });
+	t.after(f.done);
+	const r = await watchdog(f, String.raw`
+echo "fake=$(locked_out_network)"
+for p in '* ' '- ' ''; do
+    dumpsys() { printf 'x\n%sID: 0 SSID: "a"\n NetworkSelectionStatus NETWORK_SELECTION_ENABLED\n%sID: 7 SSID: "b"\n NetworkSelectionStatus NETWORK_SELECTION_TEMPORARY_DISABLED\n' "$p" "$p"; }
+    echo "p=[$p] $(locked_out_network)"
+done
+dumpsys() { echo "ID: 0"; echo " NetworkSelectionStatus NETWORK_SELECTION_ENABLED"; }
+echo "none=[$(locked_out_network)]"`);
+	assert.match(r.stdout, /fake=1\n/);
+	assert.match(r.stdout, /p=\[\* \] 7\np=\[- \] 7\np=\[\] 7\n/);
+	assert.match(r.stdout, /none=\[\]/);
+});
+
+test("watchdog: screen awake, an Android lockout is cleared at the first failed check and Wi-Fi restarts", opts, async (t) => {
+	const f = frame({ gw: "down", bssid: "", lockout: 0 });
+	t.after(f.done);
+	const r = await watchdog(f, checks(1), { env: { GW_ON_RESTART: "up" } });
+	const calls = f.calls().filter((c) => c.startsWith("su") || c.startsWith("svc"));
+	assert.deepEqual(calls, [ENABLE_NET(0), "svc wifi disable", "svc wifi enable"], "clear first, then restart");
+	const log = f.log().join("\n");
+	assert.match(log, /android lockout of network 0 cleared \(enableNetwork\)/);
+	assert.match(log, /android lockout cleared, screen awake: svc wifi disable\/enable/);
+	assert.match(log, /wifi restart: gateway reachable after 0s/);
+	assert.match(r.stdout, /fails=0 awake=0/);
+	assert.equal(f.read("lockout"), null);
+	assert.equal(f.read("restarts"), null, "the stall budget is not used");
+});
+
+test("watchdog: screen asleep, an Android lockout is cleared and a dark wake follows at once, with no cool-down", opts, async (t) => {
+	const f = frame({ gw: "down", wake: "Asleep", lockout: 0 });
+	t.after(f.done);
+	await watchdog(f, checks(1), { env: { GW_ON_WAKE: "up" } });
+	const calls = f.calls();
+	assert.equal(calls.filter((c) => c === ENABLE_NET(0)).length, 1);
+	assert.ok(calls.indexOf(ENABLE_NET(0)) < calls.indexOf("input keyevent KEYCODE_WAKEUP"));
+	assert.ok(!calls.includes("svc wifi disable"), "svc does nothing while the screen sleeps");
+	assert.ok(!calls.includes("sleep 270"));
+	assert.equal(f.read("wake").trim(), "Asleep");
+});
+
+test("watchdog: screen asleep near the scheduled wake, the lockout is cleared but no dark wake runs", opts, async (t) => {
+	const f = frame({ gw: "down", wake: "Asleep", lockout: 0, now: 7 * 3600 + 29 * 60, files: { "night-mode.json": '{"enabled":true,"sleepTime":"23:00","wakeTime":"07:30"}' } });
+	t.after(f.done);
+	await watchdog(f, checks(1));
+	assert.ok(f.calls().includes(ENABLE_NET(0)));
+	assert.ok(!f.calls().includes("input keyevent KEYCODE_WAKEUP"));
+	assert.match(f.log().join("\n"), /scheduled wake is near: no dark wake/);
+});
+
+test("watchdog: gateway up or Wi-Fi off, a lockout flag is left alone", opts, async (t) => {
+	await Promise.all([{ gw: "up" }, { gw: "down", wifi_on: "0" }].map(async (state) => {
+		const f = frame({ lockout: 0, ...state });
+		t.after(f.done);
+		await watchdog(f, checks(3));
+		assert.ok(!f.calls().some((c) => c.startsWith("su")), JSON.stringify(state));
+	}));
+});
+
+test("watchdog: at most 6 lockout clears per hour; then the normal stall rule takes over", opts, async (t) => {
+	const f = frame({ gw: "down", bssid: "", lockout: 0 });
+	t.after(f.done);
+	// The lockout comes back after every clear (the access point keeps rejecting).
+	const relock = String.raw`su() { call su "$@"; echo 0 > "$SB/lockout"; echo "Result: Parcel(00000000 00000001   '........')"; }`;
+	await watchdog(f, `${relock}\n${checks(14)}`);
+	assert.equal(f.calls().filter((c) => c === ENABLE_NET(0)).length, 6);
+	const log = f.log().join("\n");
+	assert.match(log, /android lockout of network 0, restart limit reached \(6 in the last hour\): no action/);
+	assert.match(log, /wifi stall for 180s, screen awake/);
+});
+
+test("watchdog: a refused enableNetwork is logged with the reply, and the restart still runs", opts, async (t) => {
+	const f = frame({ gw: "down", lockout: 0 });
+	t.after(f.done);
+	await watchdog(f, checks(1), { env: { ENABLE_FAILS: "1" } });
+	assert.match(f.log().join("\n"), /android lockout of network 0: enableNetwork failed: Result: Parcel\(00000000 00000000/);
+	assert.ok(f.calls().includes("svc wifi disable"));
+});
+
+test("watchdog: a dark wake that ends in a new lockout skips the cool-down, and the next check clears it", opts, async (t) => {
+	const f = frame({ gw: "down", wake: "Asleep" });
+	t.after(f.done);
+	// The wake makes Android try a connect that ends in a lockout.
+	const lockOnWake = String.raw`input() { call input "$@"; [ "$2" = KEYCODE_WAKEUP ] && { echo Awake > "$SB/wake"; echo 0 > "$SB/lockout"; }; [ "$2" = KEYCODE_SLEEP ] && echo Asleep > "$SB/wake"; true; }`;
+	await watchdog(f, `${lockOnWake}\n${checks(3)}`, { env: { GW_ON_ENABLE: "up" } });
+	const calls = f.calls();
+	assert.ok(!calls.includes("sleep 270"));
+	assert.equal(calls.filter((c) => c === ENABLE_NET(0)).length, 1);
+	assert.match(f.log().join("\n"), /android lockout of network 0 cleared/);
+});
+
 test("watchdog: restore_brightness undoes an unfinished dark wake, and does nothing otherwise", opts, async (t) => {
 	const f = frame({ brightness: "1", files: { "brightness.saved": "95\n" } });
 	t.after(f.done);
@@ -312,7 +426,7 @@ test("watchdog: run as the service, it starts, restores the brightness and check
 	// The loop never ends by itself: the 3rd sleep after start stops the run.
 	const stop = `sleep() { call sleep "$1"; n=$(( $(cat "$SB/sleeps" 2>/dev/null || echo 0) + 1 )); echo $n > "$SB/sleeps"; [ $n -ge 4 ] && exit 0; true; }`;
 	const sb = unix(f.dir);
-	const r = await run(BASH, ["-c", `${STUBS}\n${stop}\n. "${unix(WATCHDOG)}"`], { env: { ...process.env, SB: sb, LOG: `${sb}/watchdog.log`, STATE: `${sb}/brightness.saved`, BACKLIGHT: `${sb}/backlight`, NIGHT_MODE_FILE: `${sb}/nm.json`, RESTARTS: `${sb}/r`, WRONG_UNIT_RESTARTS: `${sb}/w` },
+	const r = await run(BASH, ["-c", `${STUBS}\n${stop}\n. "${unix(WATCHDOG)}"`], { env: { ...process.env, SB: sb, LOG: `${sb}/watchdog.log`, STATE: `${sb}/brightness.saved`, BACKLIGHT: `${sb}/backlight`, NIGHT_MODE_FILE: `${sb}/nm.json`, RESTARTS: `${sb}/r`, WRONG_UNIT_RESTARTS: `${sb}/w`, LOCKOUT_CLEARS: `${sb}/l` },
 	});
 	assert.equal(r.status, 0, r.stderr);
 	assert.deepEqual(f.calls().filter((c) => c.startsWith("sleep")), ["sleep 120", "sleep 30", "sleep 30", "sleep 30"]);
