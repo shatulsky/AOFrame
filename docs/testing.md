@@ -47,6 +47,7 @@ The maintainer's coverage tool runs every part with one script, `.claude/coverag
 |---|---|---|---|
 | `pi-video-gate/` | `gate-*.test.js`, `redact.test.js`, `frozen-stream.test.js` | `cd pi-video-gate && node --test` | `createGate(config, deps)` takes a fake `execFile` (ffmpeg, ffprobe, nice, docker), a fake `fetch` (Immich, the frame), a temp state folder and a fake clock. See `gate-fixture.js`. |
 | `server/` | `test/*.test.js` | `cd server && node --test` | `createApp(config, deps)` runs in-process against a fake frame control server, a temp photo folder and a fake `transcode` (no ffmpeg). |
+| `app/release.sh` (adb relay) | `scripts/test/release-relay.test.js` | `cd scripts && node --test test/` | The script runs in a temp copy with a fake `gradlew.bat` and APK; `adb`, `ssh` and `scp` are stub programs on PATH, and the stub `ssh` runs the remote command locally. Covers: direct adb, the switch to `ADB_SSH_HOST` when the frame does not answer, no relay set, and a relay that cannot reach the frame either. |
 | `scripts/` (frame shell scripts) | `test/frame-scripts.test.js` | `cd scripts && node --test test/` | The scripts run under bash; `ping`, `dumpsys`, `settings`, `input`, `svc`, `su`, `sleep` and `date` are shell functions on a temp folder. `wifi-watchdog.sh` is sourced with `WATCHDOG_SOURCE_ONLY=1` and the test calls `check_once`. Bash is not the frame's mksh: the scripts use only POSIX sh plus `$(( 10#.. ))`, which both have. |
 
 None of these tests runs ffmpeg, docker or a real camera, or touches Immich or a frame.

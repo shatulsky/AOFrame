@@ -58,16 +58,53 @@ if [ -z "$APK" ]; then
 	exit 1
 fi
 
+# Optional ADB relay. Some networks stop this PC from reaching the frame (for
+# example a VPN that takes the LAN route). Set ADB_SSH_HOST=user@host (and
+# ADB_SSH_KEY=path, optional) to another machine on the frame's LAN that has
+# adb: when the frame does not answer from here, every adb command runs there
+# over SSH, and the files go there first (removed after). Unset: adb only.
+RELAY=0
+REMOTE_TMP="/tmp/aoframe-release-$$"
+relay_ssh() { MSYS_NO_PATHCONV=1 ssh ${ADB_SSH_KEY:+-i "$ADB_SSH_KEY"} -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$ADB_SSH_HOST" "$@"; }
+relay_scp() { MSYS_NO_PATHCONV=1 scp -q ${ADB_SSH_KEY:+-i "$ADB_SSH_KEY"} -o BatchMode=yes -o StrictHostKeyChecking=accept-new "$1" "$ADB_SSH_HOST:$2"; }
+adbx() {
+	if [ "$RELAY" -eq 1 ]; then
+		relay_ssh "adb $(printf '%q ' "$@")"
+	else
+		MSYS_NO_PATHCONV=1 adb "$@"
+	fi
+}
+# The path a local file has where adb runs (copied to the relay first).
+stage() {
+	if [ "$RELAY" -eq 1 ]; then
+		relay_scp "$1" "$REMOTE_TMP/$(basename "$1")"
+		echo "$REMOTE_TMP/$(basename "$1")"
+	else
+		echo "$1"
+	fi
+}
+frame_ready() { adbx connect "$FRAME_ADDR" >/dev/null 2>&1 || true; [ "$(adbx -s "$FRAME_ADDR" get-state 2>/dev/null | tr -d '\r')" = "device" ]; }
+
 echo "Connecting to the frame ($FRAME_ADDR)..."
-adb connect "$FRAME_ADDR" >/dev/null
+if ! frame_ready; then
+	if [ -z "${ADB_SSH_HOST:-}" ]; then
+		echo "The frame does not answer over adb from this machine. Set ADB_SSH_HOST to a machine on its LAN to relay through it." >&2
+		exit 1
+	fi
+	echo "The frame does not answer from here: relaying adb through $ADB_SSH_HOST..."
+	RELAY=1
+	relay_ssh "mkdir -p $REMOTE_TMP && chmod 700 $REMOTE_TMP"
+	trap 'relay_ssh "rm -rf $REMOTE_TMP" || true' EXIT
+	frame_ready || { echo "The frame does not answer over adb from $ADB_SSH_HOST either." >&2; exit 1; }
+fi
 
 echo "Installing $APK..."
-adb -s "$FRAME_ADDR" install -r "$APK"
+adbx -s "$FRAME_ADDR" install -r "$(stage "$APK")"
 
 echo "Provisioning $SECRETS_FILE..."
-MSYS_NO_PATHCONV=1 adb -s "$FRAME_ADDR" push "$SECRETS_FILE" /data/local/tmp/immich-secrets.json >/dev/null
-APP_UID="$(MSYS_NO_PATHCONV=1 adb -s "$FRAME_ADDR" shell "su -c 'stat -c %U /data/data/$PACKAGE'" | tr -d '\r')"
-MSYS_NO_PATHCONV=1 adb -s "$FRAME_ADDR" shell "su -c '
+adbx -s "$FRAME_ADDR" push "$(stage "$SECRETS_FILE")" /data/local/tmp/immich-secrets.json >/dev/null
+APP_UID="$(adbx -s "$FRAME_ADDR" shell "su -c 'stat -c %U /data/data/$PACKAGE'" | tr -d '\r')"
+adbx -s "$FRAME_ADDR" shell "su -c '
 	mkdir -p /data/data/$PACKAGE/files &&
 	chown $APP_UID:$APP_UID /data/data/$PACKAGE/files &&
 	chmod 771 /data/data/$PACKAGE/files &&
@@ -78,7 +115,7 @@ MSYS_NO_PATHCONV=1 adb -s "$FRAME_ADDR" shell "su -c '
 '"
 
 echo "Force-stopping Frameo (safety-net launcher) and launching $PACKAGE..."
-adb -s "$FRAME_ADDR" shell am force-stop net.frameo.frame
-adb -s "$FRAME_ADDR" shell am start -n "$ACTIVITY"
+adbx -s "$FRAME_ADDR" shell am force-stop net.frameo.frame
+adbx -s "$FRAME_ADDR" shell am start -n "$ACTIVITY"
 
 echo "Done - $PACKAGE installed and launched on the frame (ADB connection left open)."
