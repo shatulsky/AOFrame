@@ -7,7 +7,7 @@
 | Screen asleep (night mode), Wi-Fi dropped | A "dark wake": wakes the screen with the backlight off so Android scans again. Back in 1 to 2 minutes instead of about 20. |
 | Screen awake, gateway unreachable for 180 s | Restarts Wi-Fi (`svc wifi disable`, then `enable`). At most 3 times per hour. |
 | Screen awake, frame on the wrong access point (optional) | Restarts Wi-Fi at once. At most 2 times per hour. Needs `PREFERRED_BSSID`. |
-| Android locked the saved network out for 5 minutes (`TEMPORARY_DISABLED`) | Clears the lockout at the first failed ping, then restarts Wi-Fi (screen awake) or does a dark wake (screen asleep). At most 6 times per hour. |
+| Android locked the saved network out for 5 minutes (`TEMPORARY_DISABLED`) | Clears the lockout at the first failed ping, then restarts Wi-Fi. With the screen asleep, it restarts Wi-Fi during a dark wake. At most 6 times per hour. |
 
 ## Background
 
@@ -52,7 +52,7 @@ The script:
 1. Waits 120 seconds after boot.
 2. Pings the gateway every 30 seconds, and logs each roam (`roam: BSSID a -> b`).
 3. Does nothing if Wi-Fi is off in Android, or if the gateway answers.
-4. Gateway unreachable and a saved network is `TEMPORARY_DISABLED` in `dumpsys wifi`: clears the lockout (see above), then restarts Wi-Fi if the screen is awake, or does a dark wake if it sleeps (no dark wake near the night-mode wake time). At most 6 times per hour (`/data/local/tmp/wifi-watchdog.lockouts`). When this limit is reached, the other steps still run.
+4. Gateway unreachable and a saved network is `TEMPORARY_DISABLED` in `dumpsys wifi`: clears the lockout (see above), then restarts Wi-Fi if the screen is awake. If the screen sleeps, it does a dark wake, restarts Wi-Fi while the screen is woken (`svc` works then) and waits up to 60 seconds for the gateway (no dark wake near the night-mode wake time). Without this restart, Android reconnects only at its next scan: on the reference frame, a clear followed by plain 30-second wakes left the frame offline for 8 minutes. At most 6 times per hour (`/data/local/tmp/wifi-watchdog.lockouts`). When this limit is reached, the other steps still run.
 5. Screen awake and 180 seconds of failed pings: `svc wifi disable`, 3 seconds, `svc wifi enable`, then waits up to 30 seconds for the gateway. At most 3 times per hour (`/data/local/tmp/wifi-watchdog.restarts`), so a real outage causes no restart loop.
 6. Screen awake and `PREFERRED_BSSID` set, and the frame is on another BSSID: the same restart, with its own limit of 2 per hour (`/data/local/tmp/wifi-watchdog.wrongunit`). If the preferred access point is down, the frame stays on the other one and the limit stops a loop. When this limit is reached, the other checks still run, so a stall on the other access point still gets its restart. A BSSID of all zeros means no link and is not an access point.
 7. Screen asleep and 2 failed pings in a row (about 60 seconds): a dark wake.
@@ -132,6 +132,7 @@ frame on wrong unit (00:11:22:33:44:66), screen awake: svc wifi disable/enable (
 dark wake: gateway reachable after 3s
 android lockout of network 0 cleared (enableNetwork)
 android lockout cleared, screen awake: svc wifi disable/enable (BSSID before: none)
+dark wake: svc wifi disable/enable
 ```
 
 If the log shows `enableNetwork failed`, the reply after it tells why. Check `adb logcat -d | grep WifiConfigManager`.

@@ -341,15 +341,42 @@ test("watchdog: screen awake, an Android lockout is cleared at the first failed 
 	assert.equal(f.read("restarts"), null, "the stall budget is not used");
 });
 
-test("watchdog: screen asleep, an Android lockout is cleared and a dark wake follows at once, with no cool-down", opts, async (t) => {
+test("watchdog: screen asleep, an Android lockout is cleared, then a dark wake restarts Wi-Fi while woken, with no cool-down", opts, async (t) => {
+	const f = frame({ gw: "down", wake: "Asleep", lockout: 0 });
+	t.after(f.done);
+	await watchdog(f, checks(1), { env: { GW_ON_RESTART: "up" } });
+	const calls = f.calls();
+	assert.equal(calls.filter((c) => c === ENABLE_NET(0)).length, 1);
+	const at = (c) => calls.indexOf(c);
+	assert.ok(at(ENABLE_NET(0)) < at("input keyevent KEYCODE_WAKEUP"), "clear first");
+	assert.ok(at("input keyevent KEYCODE_WAKEUP") < at("svc wifi disable"), "svc only works with the screen woken");
+	assert.ok(at("svc wifi disable") < at("svc wifi enable"));
+	assert.ok(at("svc wifi enable") < at("input keyevent KEYCODE_SLEEP"), "back to sleep after the restart");
+	assert.ok(!calls.includes("sleep 270"));
+	assert.equal(f.read("wake").trim(), "Asleep");
+	assert.equal(f.read("brightness").trim(), "80");
+	const log = f.log().join("\n");
+	assert.match(log, /dark wake: svc wifi disable\/enable/);
+	assert.match(log, /dark wake: gateway reachable after 5s/);
+	assert.equal(f.read("restarts"), null, "the stall budget is not used");
+});
+
+test("watchdog: screen asleep, a lockout-clear wake that finds the gateway at once does not restart Wi-Fi", opts, async (t) => {
 	const f = frame({ gw: "down", wake: "Asleep", lockout: 0 });
 	t.after(f.done);
 	await watchdog(f, checks(1), { env: { GW_ON_WAKE: "up" } });
+	assert.ok(!f.calls().includes("svc wifi disable"));
+	assert.match(f.log().join("\n"), /dark wake: gateway reachable after 0s/);
+});
+
+test("watchdog: screen asleep, a lockout-clear wake waits 60 s, not 30 s, and logs the BSSID when it fails", opts, async (t) => {
+	const f = frame({ gw: "down", wake: "Asleep", lockout: 0, bssid: "" });
+	t.after(f.done);
+	await watchdog(f, checks(1));
 	const calls = f.calls();
-	assert.equal(calls.filter((c) => c === ENABLE_NET(0)).length, 1);
-	assert.ok(calls.indexOf(ENABLE_NET(0)) < calls.indexOf("input keyevent KEYCODE_WAKEUP"));
-	assert.ok(!calls.includes("svc wifi disable"), "svc does nothing while the screen sleeps");
-	assert.ok(!calls.includes("sleep 270"));
+	const inWake = calls.slice(calls.indexOf("input keyevent KEYCODE_WAKEUP"), calls.indexOf("input keyevent KEYCODE_SLEEP"));
+	assert.equal(inWake.filter((c) => c === "sleep 1").length, 60);
+	assert.match(f.log().join("\n"), /dark wake: gateway still unreachable after 60s \(BSSID now: none\)/);
 	assert.equal(f.read("wake").trim(), "Asleep");
 });
 

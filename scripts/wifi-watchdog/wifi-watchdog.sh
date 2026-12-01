@@ -36,6 +36,7 @@ MAX_WRONG_UNIT_RESTARTS_PER_HOUR=2           # if the preferred access point is 
 WRONG_UNIT_RESTARTS=${WRONG_UNIT_RESTARTS:-/data/local/tmp/wifi-watchdog.wrongunit}
 MAX_LOCKOUT_CLEARS_PER_HOUR=6                # Android network lockouts cleared per hour (see clear_lockout)
 LOCKOUT_CLEARS=${LOCKOUT_CLEARS:-/data/local/tmp/wifi-watchdog.lockouts}
+LOCKOUT_WAKE_TIMEOUT=60                      # s to wait for Wi-Fi during the dark wake after a lockout clear
 
 log() {
     # Keep the log small: start a new one at 64 KB.
@@ -71,24 +72,37 @@ restore_brightness() {
     fi
 }
 
+# $1 = "restart": also restart Wi-Fi while the screen is woken (it counts as
+# awake then, so svc wifi disable/enable works), and wait LOCKOUT_WAKE_TIMEOUT.
+# Used after a lockout clear: without the restart, Android reconnects only at
+# its next scan, which can take longer than the wake (seen on the reference
+# frame: a clear, then two 30 s wakes without a link, back after 8 minutes).
 dark_wake() {
+    timeout=$WAKE_TIMEOUT
+    [ "$1" = restart ] && timeout=$LOCKOUT_WAKE_TIMEOUT
     settings get system screen_brightness > $STATE
     settings put system screen_brightness 1
     input keyevent KEYCODE_WAKEUP
     log "dark wake: screen woken, backlight minimum"
     i=0
-    while [ $i -lt $WAKE_TIMEOUT ]; do
+    while [ $i -lt $timeout ]; do
         # Android applies screen_brightness about 1.5 s after the wake.
         # Turn the backlight fully off each time it comes on.
         [ "$(cat $BACKLIGHT)" != "0" ] && echo 0 > $BACKLIGHT
-        if gateway_ok; then
+        # Restart mode: disable at 2 s (the wake is done), enable at 5 s.
+        # No ping in between: Wi-Fi is off then.
+        if [ "$1" = restart ]; then
+            [ $i -eq 2 ] && log "dark wake: svc wifi disable/enable" && svc wifi disable
+            [ $i -eq 5 ] && svc wifi enable
+        fi
+        if { [ "$1" != restart ] || [ $i -lt 2 ] || [ $i -ge 5 ]; } && gateway_ok; then
             log "dark wake: gateway reachable after ${i}s"
             break
         fi
         sleep 1
         i=$((i + 1))
     done
-    [ $i -ge $WAKE_TIMEOUT ] && log "dark wake: gateway still unreachable after ${WAKE_TIMEOUT}s"
+    [ $i -ge $timeout ] && log "dark wake: gateway still unreachable after ${timeout}s (BSSID now: $(current_bssid))"
     # Sleep again only if the screen is still awake (nobody turned it off).
     screen_asleep || input keyevent KEYCODE_SLEEP
     sleep 1
@@ -226,7 +240,7 @@ check_once() {
         elif near_scheduled_wake; then
             log "android lockout cleared, scheduled wake is near: no dark wake"
         else
-            dark_wake
+            dark_wake restart
         fi
         return
     fi
