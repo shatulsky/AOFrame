@@ -572,10 +572,17 @@ function createGate(config, deps = {}) {
 	const WEBCAM_FAILURE_ALERT_AFTER = 3;
 	const webcamConsecutiveFailures = new Map();
 
+	// A source that plays audio only makes ffmpeg exit at once with this
+	// message. The cause is at the source and it comes and goes, so it never
+	// raises the error burst: one warning line per cycle, with the reason.
+	const NO_VIDEO_MESSAGE = "does not contain any stream";
+
 	function logWebcamFailure(camId, error) {
 		const failures = (webcamConsecutiveFailures.get(camId) || 0) + 1;
 		webcamConsecutiveFailures.set(camId, failures);
-		if (failures === WEBCAM_FAILURE_ALERT_AFTER) {
+		if (String(error.message).includes(NO_VIDEO_MESSAGE)) {
+			console.warn(`[webcam] ${camId} grab failed (${failures} in a row): the stream has no video - keeping previous clip if any`);
+		} else if (failures === WEBCAM_FAILURE_ALERT_AFTER) {
 			console.error(`[webcam] ERROR ${camId} grab failed ${failures} cycles in a row - keeping previous clip if any. ffmpeg output:`);
 			for (const line of String(error.message).split("\n")) {
 				if (line.trim()) console.error(`[webcam] ERROR ${camId}: ${line}`);

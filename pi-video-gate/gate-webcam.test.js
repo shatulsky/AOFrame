@@ -79,6 +79,17 @@ test("failures: a warning each time, the ffmpeg output as ERROR lines only on th
 	]);
 });
 
+test("a stream with no video is a source problem: a warning with the reason each cycle, never ERROR lines", async (t) => {
+	const log = quiet(t);
+	const noVideo = fakeExec({ ffmpeg: () => ({ error: new Error("Output file #0 does not contain any stream\nError opening output file") }) });
+	const g = gateWith(t, { config: { webcams: [CAMS[1]] }, exec: noVideo });
+	for (let i = 0; i < 5; i++) await g.gate.captureWebcamCycle();
+	assert.deepEqual(log.error, []);
+	const warns = log.warn.filter((l) => l.includes("square grab failed"));
+	assert.equal(warns.length, 5);
+	assert.match(warns[4], /\(5 in a row\): the stream has no video/);
+});
+
 test("a success after failures resets the count and says how many cycles failed", async (t) => {
 	const log = quiet(t);
 	let fail = true;
