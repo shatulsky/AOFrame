@@ -34,6 +34,14 @@ is actually running, plus the flexibility to normalize incoming video to
 one confirmed-working profile server-side rather than hoping the device
 handles arbitrary input gracefully.
 
+The slideshow has one player on one `SurfaceView` that is never hidden or
+re-attached. The photo views lie above it as an opaque cover. For a video, the
+app hides the cover after the first rendered frame. For a photo, the app draws
+the photo on the cover first, then pauses the player. Do not hide the
+`SurfaceView` between slides: that destroys its surface and causes a black
+flash. The player does not preload the next clip, so between two clips the last
+frame stays on screen while the next clip loads.
+
 ## NanoHTTPD, not a heavier server framework
 
 The on-device control server ([`local-control-server-api.md`](local-control-server-api.md))

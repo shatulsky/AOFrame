@@ -52,9 +52,9 @@ class FramePage(private val scenario: ActivityScenario<MainActivity>) {
 
     val webcamOnlyButtonShown: Boolean get() = visibility(R.id.controlWebcamOnlyButton) == View.VISIBLE
 
-    /** One of the two video players is the visible one. */
+    /** The video is on screen: the cover (photo view) is hidden off the permanent surface. */
     val videoShown: Boolean
-        get() = visibility(R.id.playerViewA) == View.VISIBLE || visibility(R.id.playerViewB) == View.VISIBLE
+        get() = visibility(R.id.photoView) != View.VISIBLE
 
     /** The blurred backdrop behind a letterboxed (landscape) photo. */
     val backdropShown: Boolean

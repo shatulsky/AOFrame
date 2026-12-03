@@ -167,8 +167,7 @@ class MainActivity : ComponentActivity() {
             context = this,
             photoView = findViewById<ImageView>(R.id.photoView),
             photoBackdropView = findViewById<ImageView>(R.id.photoBackdropView),
-            playerViewA = findViewById<PlayerView>(R.id.playerViewA),
-            playerViewB = findViewById<PlayerView>(R.id.playerViewB),
+            playerView = findViewById<PlayerView>(R.id.playerView),
             db = assetCacheDatabase,
             scope = lifecycleScope
         )

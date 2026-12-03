@@ -83,18 +83,19 @@ private const val TAG = "SlideshowRenderer"
  * Renders the cached asset rotation: ImageView + Ken Burns (a fps-gated
  * ValueAnimator on scale/pivot, not raw Matrix or Compose - see
  * applyKenBurns()'s own comment) for photos/Live Photo stills, Media3
- * ExoPlayer for video/Live Photo clips - two player/view instances
- * (front/back), see the "black flash" comment on the layout's PlayerView
- * elements. Media3 rather than plain MediaPlayer/VideoView for its better
- * buffering/format support; only current+next are ever decoded into
- * memory to keep a bounded resource footprint.
+ * ExoPlayer for video/Live Photo clips - ONE player on ONE permanently
+ * attached SurfaceView under the photo views (card 22 spike, see the
+ * layout's PlayerView comment). The photo views are the cover: a video is
+ * shown by hiding them after onRenderedFirstFrame(), a photo is shown by
+ * drawing it first and only then pausing the player. The surface itself is
+ * never hidden. Media3 rather than plain MediaPlayer/VideoView for its
+ * better buffering/format support.
  */
 class SlideshowRenderer(
     private val context: Context,
     private val photoView: ImageView,
     private val photoBackdropView: ImageView,
-    private val playerViewA: PlayerView,
-    private val playerViewB: PlayerView,
+    private val playerView: PlayerView,
     private val db: AssetCacheDatabase,
     private val scope: CoroutineScope
 ) {
@@ -105,10 +106,32 @@ class SlideshowRenderer(
     // see the "GPU blur was too janky" reasoning this whole feature
     // already carries forward from the original JS).
     private val renderScript = RenderScript.create(context)
-    private val playerA = ExoPlayer.Builder(context).build().also { playerViewA.player = it }
-    private val playerB = ExoPlayer.Builder(context).build().also { playerViewB.player = it }
-    private var frontIsA = true
-    private var backPreloadKey: String? = null
+    private val player = ExoPlayer.Builder(context).build().also { playerView.player = it }
+    // True from the moment a video slide starts until a photo slide has
+    // been drawn on the cover and the player paused.
+    private var videoActive = false
+    // The renderGeneration of the video slide that still waits for its
+    // first rendered frame (-1 = none). The cover is hidden only then.
+    private var awaitingFirstFrameGeneration = -1
+
+    init {
+        // The old frame stays on the surface while the next clip loads, and
+        // the PlayerView's own black shutter never shows: a black frame
+        // between two clips is exactly the flash this design must not have.
+        playerView.setKeepContentOnPlayerReset(true)
+        playerView.setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+        player.addListener(object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (awaitingFirstFrameGeneration != renderGeneration) return
+                awaitingFirstFrameGeneration = -1
+                // INVISIBLE, not GONE: showPhoto()/applyKenBurns() need the
+                // view's size while a video plays.
+                photoView.visibility = View.INVISIBLE
+                photoBackdropView.visibility = View.GONE
+                notifyFirstFrameReady()
+            }
+        })
+    }
 
     // Order and position of the rotation (see Playlist for the rules).
     private val playlist = Playlist<ImmichAsset>(idOf = { it.id })
@@ -123,7 +146,6 @@ class SlideshowRenderer(
     private var preloadedBackdropBitmap: Bitmap? = null
     private var preloadedBackdropForIndex = -1
     private var advanceJob: Job? = null
-    private var latePreloadJob: Job? = null
     private var watchdogJob: Job? = null
     private var renderJob: Job? = null
     private var kenBurnsAnimator: ValueAnimator? = null
@@ -150,11 +172,6 @@ class SlideshowRenderer(
     // last window - a stale render bails out before touching the view
     // instead of racing the current one to the screen.
     private var renderGeneration = 0
-
-    private fun frontPlayer() = if (frontIsA) playerA else playerB
-    private fun backPlayer() = if (frontIsA) playerB else playerA
-    private fun frontPlayerView() = if (frontIsA) playerViewA else playerViewB
-    private fun backPlayerView() = if (frontIsA) playerViewB else playerViewA
 
     // onFirstFrameReady - the cold-start loading screen's cue to dismiss
     // itself (see activity_main.xml's loadingOverlay comment). Fires once,
@@ -202,7 +219,6 @@ class SlideshowRenderer(
         preloadedForIndex = -1
         preloadedBackdropBitmap = null
         preloadedBackdropForIndex = -1
-        backPreloadKey = null
     }
 
     // Manual "shuffle photos" action (/frameo/settings)
@@ -261,8 +277,7 @@ class SlideshowRenderer(
         isPaused = true
         cancelSlideTimers()
         kenBurnsAnimator?.cancel()
-        playerA.pause()
-        playerB.pause()
+        player.pause()
     }
 
     // Re-renders the current slide fresh rather than trying to resume a
@@ -280,14 +295,12 @@ class SlideshowRenderer(
     fun release() {
         cancelSlideTimers()
         kenBurnsAnimator?.cancel()
-        playerA.release()
-        playerB.release()
+        player.release()
         renderScript.destroy()
     }
 
     private fun cancelSlideTimers() {
         advanceJob?.cancel()
-        latePreloadJob?.cancel()
         watchdogJob?.cancel()
         renderJob?.cancel()
     }
@@ -304,19 +317,13 @@ class SlideshowRenderer(
         val generation = ++renderGeneration
         val asset = playlist.current ?: return
         when (asset.type) {
-            ImmichAssetType.VIDEO, ImmichAssetType.LIVE_PHOTO -> showVideo(asset)
+            ImmichAssetType.VIDEO, ImmichAssetType.LIVE_PHOTO -> showVideo(asset, generation)
             ImmichAssetType.IMAGE -> showPhoto(asset, generation)
         }
     }
 
     private fun showPhoto(asset: ImmichAsset, generation: Int) {
-        playerA.pause()
-        playerB.pause()
-        // INVISIBLE, not GONE - see activity_main.xml's PlayerView
-        // comment: GONE tears down the SurfaceView's native surface.
-        playerViewA.visibility = View.INVISIBLE
-        playerViewB.visibility = View.INVISIBLE
-        photoView.visibility = View.VISIBLE
+        awaitingFirstFrameGeneration = -1
 
         renderJob = scope.launch {
             val bitmap = if (preloadedForIndex == playlist.index) preloadedBitmap else decodeThumbnail(asset)
@@ -351,9 +358,17 @@ class SlideshowRenderer(
             photoView.setImageBitmap(bitmap)
             applyKenBurns(asset, settings)
             scheduleAdvance(settings.durationMs)
-            scheduleLatePreload(settings.durationMs)
-            notifyFirstFrameReady()
+            // Scale type and backdrop first, then show the cover, and only
+            // then stop the video under it: after a video the cover was
+            // INVISIBLE, and showing it half-set would let the playing
+            // video shine through a letterboxed photo's bars.
             applyPhotoFit(asset)
+            photoView.visibility = View.VISIBLE
+            if (videoActive) {
+                player.pause()
+                videoActive = false
+            }
+            notifyFirstFrameReady()
             preloadNextBitmap()
         }
     }
@@ -393,90 +408,49 @@ class SlideshowRenderer(
         }
     }
 
-    private fun showVideo(asset: ImmichAsset) {
-        photoView.visibility = View.GONE
-        photoBackdropView.visibility = View.GONE
-        val key = asset.videoKey()
-
-        if (backPreloadKey == key) {
-            // Already warmed by a previous slide's late preload - just
-            // swap which player/view is "front", no setMediaItem()/
-            // prepare() on anything visible, no black flash.
-            //
-            // Gating this on an onRenderedFirstFrame()
-            // callback (requiring proof of an actual rendered frame,
-            // not just "prepare() was called") to fix an intermittent
-            // flash - made it worse (100% of transitions, longer flash),
-            // most likely because that callback never fires while the
-            // back PlayerView is INVISIBLE (a TextureView needs an
-            // actual onDraw()/updateTexImage() pass to consume a
-            // decoded frame, which Android skips for invisible views -
-            // unlike a SurfaceView, whose surface is composited
-            // independent of the normal view-draw traversal). Reverted -
-            // the real fix is more preload lead time, not a readiness
-            // gate (see LATE_PRELOAD_LEAD_MS above).
-            val oldFrontView = frontPlayerView()
-            val oldFront = frontPlayer()
-            frontIsA = !frontIsA
-            oldFrontView.visibility = View.INVISIBLE
-            oldFront.pause()
-            frontPlayerView().visibility = View.VISIBLE
-            frontPlayer().play()
-        } else {
-            // Not preloaded in time (first video ever, or a manual skip)
-            // - fall back to loading directly on the front player.
-            val path = db.cachedFilePath(asset.id, "VIDEO")
-            if (path == null || !File(path).exists()) {
-                advanceToNext()
-                return
-            }
-            frontPlayer().setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
-            frontPlayer().prepare()
-            frontPlayerView().visibility = View.VISIBLE
-            frontPlayer().play()
+    private fun showVideo(asset: ImmichAsset, generation: Int) {
+        val path = db.cachedFilePath(asset.id, "VIDEO")
+        if (path == null || !File(path).exists()) {
+            advanceToNext()
+            return
         }
-        backPreloadKey = null
-        notifyFirstFrameReady()
-        // preloadNextBitmap() used to only be called from
-        // showPhoto(), so a video-to-photo transition never warmed the
-        // next photo's bitmap ahead of time - the photo would flash to
-        // black while decodeThumbnail() ran. Mirror showPhoto()'s
-        // earliest-possible preload here too (no-ops if the next asset
-        // isn't an image). No generation guard needed here (unlike
-        // showPhoto()'s own render job) - it reads playlist.index live
-        // rather than a captured asset, and showPhoto() already checks
-        // preloadedForIndex == playlist.index before trusting the result,
-        // so a stale/overwritten preload is at worst a wasted decode,
-        // never a wrong-photo display.
-        scope.launch { preloadNextBitmap() }
-
+        // The cover (photo views) stays exactly as it is until the first
+        // decoded frame is on the surface - see the onRenderedFirstFrame()
+        // listener. No preload of the next clip on this single player: a
+        // clip that follows another clip loads while the last frame of the
+        // old one stays on screen (keepContentOnPlayerReset).
+        videoActive = true
+        awaitingFirstFrameGeneration = generation
         val isLivePhoto = asset.type == ImmichAssetType.LIVE_PHOTO
-        frontPlayer().repeatMode = if (isLivePhoto) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.repeatMode = if (isLivePhoto) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+        player.prepare()
+        player.play()
+        // Warm the next photo's bitmap while this video plays (no-ops if
+        // the next asset is not an image); showPhoto() checks
+        // preloadedForIndex == playlist.index before trusting it.
+        scope.launch { preloadNextBitmap() }
 
         if (isLivePhoto) {
             // Loops for the slide's normal fixed dwell time, same
             // scheduling as a plain photo - not advance-on-"ended" (a
             // looping clip never naturally ends).
-            val durationMs = SlideshowSettingsStore.load(context).durationMs
-            scheduleAdvance(durationMs)
-            scheduleLatePreload(durationMs)
+            scheduleAdvance(SlideshowSettingsStore.load(context).durationMs)
         } else {
             startVideoWatchdog()
         }
     }
 
-    // Polls the front player for: natural end (advance), a stall (never
+    // Polls the player for: natural end (advance), a stall (never
     // started playing within VIDEO_STALL_TIMEOUT_MS - advance rather
-    // than sit on a frozen/black frame forever), a hard max-duration
-    // ceiling in case "ended" never fires, and the late-preload trigger
-    // once within LATE_PRELOAD_LEAD_MS of finishing. One unified poll
-    // loop, not separate listeners/timers - see VideoTiming for the pure
-    // threshold logic this evaluates each tick.
+    // than sit on a frozen/black frame forever) and a hard max-duration
+    // ceiling in case "ended" never fires. One unified poll loop, not
+    // separate listeners/timers - see VideoTiming for the pure threshold
+    // logic this evaluates each tick. The late-preload action is switched
+    // off (latePreloadDone = true): there is no second player to preload.
     private fun startVideoWatchdog() {
         watchdogJob?.cancel()
-        val player = frontPlayer()
         val startedAt = SystemClock.elapsedRealtime()
-        var latePreloadTriggered = false
 
         watchdogJob = scope.launch {
             while (isActive) {
@@ -486,7 +460,7 @@ class SlideshowRenderer(
                     elapsedSincePlayRequestedMs = SystemClock.elapsedRealtime() - startedAt,
                     currentPositionMs = player.currentPosition,
                     durationMs = player.duration,
-                    latePreloadDone = latePreloadTriggered,
+                    latePreloadDone = true,
                     stallTimeoutMs = VIDEO_STALL_TIMEOUT_MS,
                     maxDurationMs = VIDEO_MAX_DURATION_MS,
                     leadMs = LATE_PRELOAD_LEAD_MS
@@ -496,45 +470,11 @@ class SlideshowRenderer(
                         advanceToNext()
                         return@launch
                     }
-                    VideoTiming.WatchdogAction.PRELOAD_NEXT -> {
-                        latePreloadTriggered = true
-                        preloadNextVideoIfNeeded()
-                    }
+                    VideoTiming.WatchdogAction.PRELOAD_NEXT,
                     VideoTiming.WatchdogAction.WAIT -> Unit
                 }
             }
         }
-    }
-
-    private fun scheduleLatePreload(slideDurationMs: Long) {
-        latePreloadJob = scope.launch {
-            delay((slideDurationMs - LATE_PRELOAD_LEAD_MS).coerceAtLeast(0))
-            preloadNextVideoIfNeeded()
-        }
-    }
-
-    // Only overlaps the back player with the front one for the last
-    // ~2s before a transition, not the whole slide duration - a
-    // whole-clip-duration overlap causes real playback lag (two active
-    // decode sessions at once on constrained hardware).
-    private fun preloadNextVideoIfNeeded() {
-        val nextAsset = playlist.upNext ?: return
-        if (!nextAsset.isPlayedAsVideo) return
-
-        val key = nextAsset.videoKey()
-        if (backPreloadKey == key) return
-
-        val path = db.cachedFilePath(nextAsset.id, "VIDEO") ?: return
-        if (!File(path).exists()) return
-
-        val back = backPlayer()
-        back.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
-        back.prepare()
-        back.repeatMode = if (nextAsset.type == ImmichAssetType.LIVE_PHOTO) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-        // Buffered, not playing - autoplay-on-prepare would waste decode
-        // on a clip nobody's watching yet.
-        back.pause()
-        backPreloadKey = key
     }
 
     // RGB_565, not the BitmapFactory default ARGB_8888 - this is the one

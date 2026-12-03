@@ -14,12 +14,29 @@
     android:layout_height="match_parent">
 
     <!-- No background on this root - an opaque background here is
-         redundant: photoView/photoBackdropView/a PlayerView
+         redundant: photoView/photoBackdropView/the PlayerView
          always cover the full screen in every real state (see each
          one's own visibility-toggling logic in SlideshowRenderer),
          and loadingOverlay (below) covers it during the one window none
          of those do yet - a pure redundant full-screen paint pass on
          every single frame, removed rather than kept "just in case". -->
+
+    <!-- Video/Live Photo clip playback - ONE Media3 ExoPlayer on ONE
+         permanently attached SurfaceView (card 22 spike). It is the first
+         child, so it sits under photoBackdropView and photoView: those two
+         are the cover. The surface itself is never hidden, never GONE or
+         INVISIBLE, so it is never torn down (that was the black flash of
+         the old front/back SurfaceView pair). SlideshowRenderer shows a
+         video by hiding the cover after onRenderedFirstFrame(), and shows
+         a photo by drawing it on the cover first and only then pausing
+         the player. Controller hidden - this is a kiosk display. -->
+    <androidx.media3.ui.PlayerView
+        android:id="@+id/playerView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        app:resize_mode="zoom"
+        app:surface_type="surface_view"
+        app:use_controller="false" />
 
     <!-- Blurred backdrop - shown only behind a
          photo whose aspect ratio doesn't match the panel's closely
@@ -44,42 +61,6 @@
         android:layout_height="match_parent"
         android:contentDescription="@null"
         android:scaleType="centerCrop" />
-
-    <!-- Video/Live Photo clip playback - Media3 ExoPlayer, not plain
-         VideoView/MediaPlayer. Two instances (front/back) double-buffer:
-         the next clip is preloaded into the hidden "back" player in the
-         last ~2s before a transition and swapped in, avoiding the black
-         flash a fresh setMediaItem()/prepare() on the visible surface
-         causes (that fix was found the hard
-         way). Default/hidden state is `invisible`, not `gone` - a
-         SurfaceView tears down its native surface on GONE and
-         recreates it on VISIBLE, reintroducing a black frame on the
-         swap no matter how well-buffered the back player already is;
-         INVISIBLE keeps the surface alive across the toggle. On some
-         hardware INVISIBLE alone is not enough (a residual ~100ms
-         flash can still be visible) - switched surface_type to `texture_view`:
-         TextureView renders through the normal view hierarchy (a GPU
-         texture) instead of a separate compositor window, so it isn't
-         subject to the same surface-recreation lifecycle at all.
-         Controller hidden - this is a kiosk display, not a media
-         player UI. -->
-    <androidx.media3.ui.PlayerView
-        android:id="@+id/playerViewA"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="invisible"
-        app:resize_mode="zoom"
-        app:surface_type="texture_view"
-        app:use_controller="false" />
-
-    <androidx.media3.ui.PlayerView
-        android:id="@+id/playerViewB"
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:visibility="invisible"
-        app:resize_mode="zoom"
-        app:surface_type="texture_view"
-        app:use_controller="false" />
 
     <!-- Live camera view (LiveViewController): full-screen RTSP player
          above the slideshow, below the clock and controls. Invisible

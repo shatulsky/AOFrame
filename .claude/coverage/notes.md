@@ -51,7 +51,7 @@ Measured times: full run about 45 s with the emulator running (app 39 s, Node bl
 
 Left on purpose, in ROI order:
 - `MainActivity` (about 50 lines and 40 branches): the wake refresh and webcam-sync paths after a screen wake, the Immich (not local) sync path with its retries, sustained-performance mode. Next step: move the choice of the photo source (`syncAssets()`: local, Immich, missing config) into a plain class with unit tests.
-- `SlideshowRenderer`: the stale-render guard (`generation != renderGeneration`), the preloaded back-player swap between two videos, the blur cache read-back. These need two videos in a row or exact timing; a renderer test with a fake player would be the way.
+- `SlideshowRenderer`: the stale-render guard (`generation != renderGeneration`), the clip-after-clip path on the single player, the blur cache read-back. These need two videos in a row or exact timing; a renderer test with a fake player would be the way.
 - `BootReceiver` (13 lines): it runs `su` and starts the activity on boot. Only a real boot shows it; not worth an emulator test.
 - `ImmichClient` branch gaps (missing JSON fields, absolute download URLs): integration tests with MockWebServer, next to `ImmichClientTest`.
 - `server.js` and `pi-video-gate/server.js` start-up blocks (`require.main`) and the real ffmpeg/ffprobe/docker calls: glue, not tested.
