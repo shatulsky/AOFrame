@@ -53,6 +53,9 @@ SUMMARY="$OUT/summary.txt"
 cd "$ROOT"
 STAGED_FILES=()
 (( STAGED )) && mapfile -t STAGED_FILES < <(git diff --cached --name-only)
+# The hook's GIT_* variables (GIT_INDEX_FILE and others) point at this repo; a test that runs git in a temporary
+# repository must not inherit them. Only the commit identity stays. Keep this after the staged list above.
+for v in $(compgen -v GIT_); do [[ "$v" == GIT_AUTHOR_* || "$v" == GIT_COMMITTER_* ]] || unset "$v"; done
 rm -rf "$OUT"
 mkdir -p "$OUT"
 : > "$SUMMARY"
