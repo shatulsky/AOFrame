@@ -181,8 +181,28 @@ class ImmichClient(private val secrets: ImmichSecrets) {
     // instead (a different host entirely, see AssetCacheSync.kt's
     // immichPathFor()), so an already-absolute URL is used as-is rather
     // than double-prefixed.
+    private fun absoluteUrl(path: String): String =
+        if (path.startsWith("http://") || path.startsWith("https://")) path else secrets.baseUrl + path
+
+    // Size the server reports for a file. Null when it does not answer or
+    // does not say, so the caller keeps what it has.
+    suspend fun contentLength(path: String): Long? = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder()
+                .url(absoluteUrl(path))
+                .header("x-api-key", secrets.apiKey)
+                .head()
+                .build()
+            http.newCall(request).execute().use { response ->
+                if (response.isSuccessful) response.header("Content-Length")?.toLongOrNull() else null
+            }
+        } catch (error: Exception) {
+            null
+        }
+    }
+
     suspend fun downloadToFile(path: String, destination: File) = withContext(Dispatchers.IO) {
-        val url = if (path.startsWith("http://") || path.startsWith("https://")) path else secrets.baseUrl + path
+        val url = absoluteUrl(path)
         val request = Request.Builder()
             .url(url)
             .header("x-api-key", secrets.apiKey)
@@ -194,8 +214,16 @@ class ImmichClient(private val secrets: ImmichSecrets) {
             }
             val body = response.body ?: throw IOException("Empty body downloading $path")
             destination.parentFile?.mkdirs()
-            body.byteStream().use { input ->
-                destination.outputStream().use { output -> input.copyTo(output) }
+            // Write beside the destination and rename: a cut transfer must
+            // never leave a partial file that looks cached.
+            val partial = File(destination.path + ".part")
+            try {
+                body.byteStream().use { input ->
+                    partial.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (!partial.renameTo(destination)) throw IOException("Cannot rename $partial")
+            } finally {
+                partial.delete()
             }
         }
     }

@@ -98,11 +98,20 @@ class AssetCacheSync(
 
     private suspend fun downloadMissing(asset: ImmichAsset, kind: CacheKind) {
         val existing = db.cachedFilePath(asset.id, kind.name)
-        if (existing != null && File(existing).exists()) return
+        val path = immichPathFor(asset, kind)
+        if (existing != null && File(existing).exists() && !isOutdated(File(existing), path, kind)) return
 
         val destination = File(cacheDir, "${asset.id}-${kind.name.lowercase()}")
-        client.downloadToFile(immichPathFor(asset, kind), destination)
+        client.downloadToFile(path, destination)
         db.recordCachedFile(asset.id, kind.name, destination.absolutePath, destination.length())
+    }
+
+    // A video can change on the server after it was cached (a new transcode),
+    // or the cached copy can be incomplete. Images do not change.
+    private suspend fun isOutdated(file: File, path: String, kind: CacheKind): Boolean {
+        if (kind != CacheKind.VIDEO) return false
+        val serverSize = client.contentLength(path) ?: return false
+        return serverSize != file.length()
     }
 
     // Thumbnail/backdrop are the same two Immich endpoints, at different

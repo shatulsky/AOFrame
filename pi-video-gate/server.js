@@ -26,6 +26,38 @@ const fs = require("fs");
 const path = require("path");
 const { isRepeatOfPrevious } = require("./frozen-stream");
 
+// A file that ffmpeg still writes must not be served: the frame would cache
+// the partial copy. The quiet period covers the faststart pass, which rewrites
+// a finished file in place.
+const QUIET_PERIOD_MS = 10_000;
+
+// True when the top-level MP4 boxes fill the file exactly and include both
+// "moov" (the index) and "mdat" (the media).
+function isCompleteMp4(file, size) {
+	const fd = fs.openSync(file, "r");
+	try {
+		const header = Buffer.alloc(16);
+		const seen = new Set();
+		let offset = 0;
+		while (offset < size) {
+			const read = fs.readSync(fd, header, 0, 16, offset);
+			if (read < 8) return false;
+			let length = header.readUInt32BE(0);
+			if (length === 1) {
+				if (read < 16) return false;
+				length = Number(header.readBigUInt64BE(8));
+			}
+			// 0 means "to the end of the file": ffmpeg has not set the size yet.
+			if (length < 8 || offset + length > size) return false;
+			seen.add(header.toString("latin1", 4, 8));
+			offset += length;
+		}
+		return seen.has("moov") && seen.has("mdat");
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
 // createGate(config, deps): the whole service without listening or timers.
 // deps (all optional, production values by default) are the seams the tests use:
 //   execFile  child_process.execFile (ffprobe, ffmpeg, nice, docker)
@@ -102,6 +134,15 @@ function createGate(config, deps = {}) {
 		fs.writeFileSync(CONFIRMED_PATH, JSON.stringify(map));
 	}
 
+	// Content-Length lets the frame reject a cut transfer, and a HEAD request
+	// lets it see that its cached copy differs.
+	function sendVideo(req, res, file, size) {
+		res.setHeader("Content-Type", "video/mp4");
+		res.setHeader("Content-Length", size);
+		if (req.method === "HEAD") return res.end();
+		return fs.createReadStream(file).pipe(res);
+	}
+
 	app.get("/video/:id", (req, res) => {
 		const id = req.params.id;
 		if (!UUID_RE.test(id)) return res.status(400).end();
@@ -115,14 +156,17 @@ function createGate(config, deps = {}) {
 		}
 
 		if (encodedPath && fs.existsSync(encodedPath)) {
-			res.setHeader("Content-Type", "video/mp4");
-			return fs.createReadStream(encodedPath).pipe(res);
+			const { size, mtimeMs } = fs.statSync(encodedPath);
+			// No fallback to the original here: a transcode is on its way.
+			if (clock() - mtimeMs < QUIET_PERIOD_MS || !isCompleteMp4(encodedPath, size)) {
+				return res.status(404).end();
+			}
+			return sendVideo(req, res, encodedPath, size);
 		}
 
 		const confirmedPath = loadConfirmed()[id];
 		if (confirmedPath && fs.existsSync(confirmedPath)) {
-			res.setHeader("Content-Type", "video/mp4");
-			return fs.createReadStream(confirmedPath).pipe(res);
+			return sendVideo(req, res, confirmedPath, fs.statSync(confirmedPath).size);
 		}
 
 		res.status(404).end();

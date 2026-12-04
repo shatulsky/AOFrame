@@ -15,6 +15,23 @@ function encodedFile(libraryDir, id) {
 	return p;
 }
 
+function box(type, payload = "") {
+	const header = Buffer.alloc(8);
+	header.writeUInt32BE(8 + payload.length, 0);
+	header.write(type, 4, "latin1");
+	return Buffer.concat([header, Buffer.from(payload)]);
+}
+
+const mp4 = (media) => Buffer.concat([box("ftyp", "isom"), box("moov", "index"), box("mdat", media)]);
+
+// Writes an encoded file last changed `ageMs` before the gate's fake clock.
+function writeEncoded({ libraryDir, clock }, content = mp4("ENCODED"), ageMs = 60_000) {
+	const file = encodedFile(libraryDir, ASSET);
+	fs.writeFileSync(file, content);
+	const when = new Date(clock.ms - ageMs);
+	fs.utimesSync(file, when, when);
+}
+
 async function webhook(url, body) {
 	return fetch(`${url}/immich-webhook`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
@@ -41,12 +58,57 @@ test("gate: a bad id is 400, an unknown one 404", async (t) => {
 });
 
 test("gate: an encoded file is served as video/mp4", async (t) => {
-	const { gate, libraryDir } = makeGate(t);
-	fs.writeFileSync(encodedFile(libraryDir, ASSET), "ENCODED");
-	const url = await listen(t, gate.app);
+	const g = makeGate(t);
+	writeEncoded(g);
+	const url = await listen(t, g.gate.app);
 	const res = await fetch(`${url}/video/${ASSET}`);
 	assert.equal(res.headers.get("content-type"), "video/mp4");
-	assert.equal(await res.text(), "ENCODED");
+	assert.equal(res.headers.get("content-length"), String(mp4("ENCODED").length));
+	assert.deepEqual(Buffer.from(await res.arrayBuffer()), mp4("ENCODED"));
+});
+
+test("gate: HEAD gives the size without a body", async (t) => {
+	const g = makeGate(t);
+	writeEncoded(g);
+	const url = await listen(t, g.gate.app);
+	const res = await fetch(`${url}/video/${ASSET}`, { method: "HEAD" });
+	assert.equal(res.headers.get("content-length"), String(mp4("ENCODED").length));
+	assert.equal(await res.text(), "");
+});
+
+test("gate: a file changed within the quiet period is 404", async (t) => {
+	const g = makeGate(t);
+	writeEncoded(g, mp4("ENCODED"), 2_000);
+	const url = await listen(t, g.gate.app);
+	assert.equal((await fetch(`${url}/video/${ASSET}`)).status, 404);
+});
+
+const openEnded = Buffer.concat([box("ftyp"), box("moov"), Buffer.from([0, 0, 0, 0]), Buffer.from("mdatDATA")]);
+for (const [name, content] of [
+	["a cut box", mp4("ENCODED").subarray(0, -3)],
+	["a cut box header", Buffer.concat([mp4("x"), Buffer.from("abc")])],
+	["no moov yet", Buffer.concat([box("ftyp"), box("mdat", "DATA")])],
+	["no mdat", Buffer.concat([box("ftyp"), box("moov")])],
+	["a box size not set yet", openEnded],
+	["a cut 64-bit box header", Buffer.concat([mp4("x"), Buffer.from([0, 0, 0, 1]), Buffer.from("mdat")])],
+]) {
+	test(`gate: an encoded file with ${name} is 404`, async (t) => {
+		const g = makeGate(t);
+		writeEncoded(g, content);
+		const url = await listen(t, g.gate.app);
+		assert.equal((await fetch(`${url}/video/${ASSET}`)).status, 404);
+	});
+}
+
+test("gate: a 64-bit box size is read", async (t) => {
+	const large = Buffer.alloc(20);
+	large.writeUInt32BE(1, 0);
+	large.write("mdat", 4, "latin1");
+	large.writeBigUInt64BE(20n, 8);
+	const g = makeGate(t);
+	writeEncoded(g, Buffer.concat([box("moov"), large]));
+	const url = await listen(t, g.gate.app);
+	assert.equal((await fetch(`${url}/video/${ASSET}`)).status, 200);
 });
 
 test("gate: a confirmed-safe original is served when Immich made no encoded file", async (t) => {
@@ -59,12 +121,13 @@ test("gate: a confirmed-safe original is served when Immich made no encoded file
 });
 
 test("gate: the encoded file wins over the confirmed original", async (t) => {
-	const { gate, stateDir, root, libraryDir } = makeGate(t);
-	fs.writeFileSync(encodedFile(libraryDir, ASSET), "ENCODED");
+	const g = makeGate(t);
+	const { gate, stateDir, root } = g;
+	writeEncoded(g);
 	fs.writeFileSync(path.join(root, "orig.mp4"), "ORIGINAL");
 	fs.writeFileSync(path.join(stateDir, "confirmed.json"), JSON.stringify({ [ASSET]: path.join(root, "orig.mp4") }));
 	const url = await listen(t, gate.app);
-	assert.equal(await (await fetch(`${url}/video/${ASSET}`)).text(), "ENCODED");
+	assert.deepEqual(Buffer.from(await (await fetch(`${url}/video/${ASSET}`)).arrayBuffer()), mp4("ENCODED"));
 });
 
 test("gate: a confirmed path whose file is gone is 404", async (t) => {

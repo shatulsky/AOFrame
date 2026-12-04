@@ -34,6 +34,7 @@ class AssetCacheSyncTest {
         db = AssetCacheDatabase(context)
         val client = ImmichClient(ImmichSecrets(baseUrl = server.url("/").toString().removeSuffix("/"), apiKey = "test-key"))
         assetCacheDir(context).deleteRecursively()
+        secretsFile.writeText("""{"videoGateBaseUrl": "${server.url("/gate")}"}""")
         sync = AssetCacheSync(context, client, db)
     }
 
@@ -42,7 +43,67 @@ class AssetCacheSyncTest {
         db.close()
         context.deleteDatabase("asset-cache.db")
         assetCacheDir(context).deleteRecursively()
+        secretsFile.delete()
         server.shutdown()
+    }
+
+    private val secretsFile = java.io.File(context.filesDir, "immich-secrets.json")
+
+    // One video in the library, and the responses for its two image files.
+    private fun enqueueVideoSearch() {
+        enqueueEmptySearch() // IMAGE search
+        enqueueImageSearch("""{"id": "vid1", "width": 100, "height": 100}""")
+    }
+
+    private suspend fun cacheVideo(body: String) {
+        enqueueVideoSearch()
+        server.enqueue(MockResponse().setBody("thumb-bytes"))
+        server.enqueue(MockResponse().setBody("backdrop-bytes"))
+        server.enqueue(MockResponse().setBody(body))
+        sync.sync()
+    }
+
+    private fun cachedVideo() = java.io.File(db.cachedFilePath("vid1", "VIDEO")!!)
+
+    @Test
+    fun syncReplacesACachedVideoWhoseSizeDiffersFromTheServer() = runBlocking {
+        cacheVideo("part")
+
+        enqueueVideoSearch()
+        server.enqueue(MockResponse().setHeader("Content-Length", "10")) // HEAD
+        server.enqueue(MockResponse().setBody("full-video"))
+        sync.sync()
+
+        assertEquals("full-video", cachedVideo().readText())
+    }
+
+    @Test
+    fun syncKeepsACachedVideoOfTheSameSizeOrWhenTheGateHasNone() = runBlocking {
+        cacheVideo("full-video")
+
+        for (head in listOf(MockResponse().setHeader("Content-Length", "10"), MockResponse().setResponseCode(404))) {
+            val before = server.requestCount
+            enqueueVideoSearch()
+            server.enqueue(head)
+            sync.sync()
+            assertEquals(before + 3, server.requestCount) // two searches + HEAD, no download
+        }
+        assertEquals("full-video", cachedVideo().readText())
+    }
+
+    @Test
+    fun aCutDownloadLeavesNoFileAndNoRecord() = runBlocking {
+        enqueueVideoSearch()
+        server.enqueue(MockResponse().setBody("thumb-bytes"))
+        server.enqueue(MockResponse().setBody("backdrop-bytes"))
+        server.enqueue(
+            MockResponse().setBody("x".repeat(100_000))
+                .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+        )
+        sync.sync()
+
+        assertEquals(null, db.cachedFilePath("vid1", "VIDEO"))
+        assertTrue(assetCacheDir(context).listFiles()!!.none { it.name.contains("video") })
     }
 
     private fun enqueueImageSearch(itemsJson: String) {
