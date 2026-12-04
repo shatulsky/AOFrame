@@ -131,18 +131,14 @@ anything you don't want, same PUT-the-whole-object pattern.
 An image asset carries `livePhotoVideoId` pointing at its paired
 motion-clip asset.
 
-- **Uploading a Live Photo's still and its paired clip as two separate
-  `POST /api/assets` calls does NOT auto-pair them**, even with intact
-  metadata on both files. Automatic pairing appears specific to Immich's
-  mobile-app camera-roll upload flow, not a plain REST upload of two
-  independently-sourced files.
+- **Immich pairs a still and a clip by their content identifier**, also for
+  two separate web uploads. Files from separate exports of one photo have
+  different identifiers and are not linked.
 - **Manual linking works**: `PUT /api/assets/{stillId} -d '{"livePhotoVideoId": "<videoAssetId>"}'`
   sets the pairing directly and immediately.
-- **A linked Live Photo's paired clip is NOT excluded from a plain
-  `POST /api/search/metadata` search with `"type": "VIDEO"`** — it shows
-  up like any standalone video. Anything building a video list from
-  search results needs to explicitly filter out ids that match a still's
-  `livePhotoVideoId`, rather than assuming Immich already excludes them.
+- **The paired clip has `visibility: "hidden"`**, but a plain
+  `"type": "VIDEO"` search can still return it. The app skips hidden assets,
+  so a clip whose still is trashed does not stay in the rotation.
 
 ## Uploading assets
 
