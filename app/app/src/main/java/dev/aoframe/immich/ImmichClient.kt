@@ -62,7 +62,12 @@ class ImmichClient(private val secrets: ImmichSecrets) {
 
             for (i in 0 until items.length()) {
                 val item = items.getJSONObject(i)
-                if (item.optBoolean("isTrashed", false) || item.optBoolean("isArchived", false)) {
+                // "hidden" is the motion clip of a Live Photo. It stays
+                // active when only its still is trashed, and the still
+                // already names it through livePhotoVideoId.
+                if (item.optBoolean("isTrashed", false) || item.optBoolean("isArchived", false) ||
+                    item.optString("visibility") == "hidden"
+                ) {
                     continue
                 }
                 // A still with a paired motion clip (Apple Live Photo)

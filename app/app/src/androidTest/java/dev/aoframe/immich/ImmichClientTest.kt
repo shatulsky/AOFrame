@@ -44,14 +44,15 @@ class ImmichClientTest {
     }
 
     @Test
-    fun filtersTrashedAndArchivedAssets() = runBlocking {
+    fun filtersTrashedArchivedAndHiddenAssets() = runBlocking {
         server.enqueue(
             MockResponse().setBody(
                 """
                 {"assets": {"items": [
                     {"id": "a", "isTrashed": false, "isArchived": false, "width": 100, "height": 200},
                     {"id": "b", "isTrashed": true, "width": 100, "height": 200},
-                    {"id": "c", "isArchived": true, "width": 100, "height": 200}
+                    {"id": "c", "isArchived": true, "width": 100, "height": 200},
+                    {"id": "d", "visibility": "hidden", "width": 100, "height": 200}
                 ]}}
                 """.trimIndent()
             )
