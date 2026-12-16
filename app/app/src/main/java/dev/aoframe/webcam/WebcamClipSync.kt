@@ -29,7 +29,7 @@ private const val PLACEHOLDER_HEIGHT = 1080
 
 private const val MANIFEST_QUICK_TIMEOUT_SECONDS = 3L
 
-private val CLIP_FILE_NAME = Regex("webcam-(.+)-video(\\.tmp)?")
+private val CLIP_FILE_NAME = Regex("webcam-(.+)-video(\\.\\d+)?(\\.tmp)?")
 
 private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 
@@ -38,6 +38,7 @@ private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 // no call waits for a download of another.
 private val clipLock = Any()
 private val manifestRequests = AtomicLong()
+private val downloads = AtomicLong()
 private var newestRequest = 0L
 private var newestManifest = emptySet<String>()
 
@@ -123,10 +124,13 @@ class WebcamClipSync(
         height = PLACEHOLDER_HEIGHT
     )
 
-    private fun clipIdsOnDisk(): List<String> =
-        cacheDir.list().orEmpty()
-            .mapNotNull { name -> CLIP_FILE_NAME.matchEntire(name)?.groupValues?.get(1) }
-            .distinct()
+    private fun clipIdsOnDisk(): List<String> = clipFilesOnDisk().map { it.first }.distinct()
+
+    // Camera id to file name, for clips and their temp files.
+    private fun clipFilesOnDisk(): List<Pair<String, String>> =
+        cacheDir.list().orEmpty().mapNotNull { name ->
+            CLIP_FILE_NAME.matchEntire(name)?.let { it.groupValues[1] to name }
+        }
 
     // Returns the cameras of the newest manifest. The reply to an older
     // request can arrive last: it must not replace a newer one.
@@ -149,8 +153,7 @@ class WebcamClipSync(
     private fun removeDroppedClips(manifest: Set<String>) {
         for (id in clipIdsOnDisk() - manifest) {
             try {
-                File(cacheDir, "webcam-$id-video").delete()
-                File(cacheDir, "webcam-$id-video.tmp").delete()
+                clipFilesOnDisk().filter { it.first == id }.forEach { File(cacheDir, it.second).delete() }
                 db.deleteCachedFiles("webcam-$id")
                 WebcamSyncState.forget(context, id)
             } catch (error: Exception) {
@@ -234,7 +237,8 @@ class WebcamClipSync(
     // small (a few MB) at a ~30-min cadence, so conditional-download
     // logic isn't worth the added complexity.
     //
-    // Downloads into a per-id ".tmp" file first and only renames it onto
+    // Downloads into its own ".tmp" file first (two syncs can download the
+    // same camera at the same time) and only renames it onto
     // `destination` once the transfer fully succeeds (mirrors server.js's
     // own .tmp.mp4 + renameSync pattern on the gate side). Without this,
     // writing straight into `destination` truncates-and-rewrites the exact
@@ -243,8 +247,20 @@ class WebcamClipSync(
     private fun downloadClip(id: String) {
         val assetId = "webcam-$id"
         val destination = File(cacheDir, "$assetId-video")
-        val tempFile = File(cacheDir, "$assetId-video.tmp")
+        // The counter restarts with the process, so a file that a killed
+        // process left behind is overwritten later.
+        val tempFile = File(cacheDir, "$assetId-video.${downloads.incrementAndGet()}.tmp")
         val request = Request.Builder().url("$videoGateBaseUrl/webcam/clip/$id").get().build()
+        try {
+            fetchClip(request, id, tempFile)
+            publishClip(id, assetId, tempFile, destination)
+        } finally {
+            // Gone already after a successful rename.
+            tempFile.delete()
+        }
+    }
+
+    private fun fetchClip(request: Request, id: String, tempFile: File) {
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("webcam clip '$id' fetch failed: ${response.code}")
             val responseBody = response.body ?: throw IOException("empty body for webcam clip '$id'")
@@ -253,13 +269,14 @@ class WebcamClipSync(
                 tempFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
+    }
+
+    private fun publishClip(id: String, assetId: String, tempFile: File, destination: File) {
         synchronized(clipLock) {
             if (id !in newestManifest) {
-                tempFile.delete()
                 throw IOException("webcam '$id' was dropped during the download")
             }
             if (!tempFile.renameTo(destination)) {
-                tempFile.delete()
                 throw IOException("failed to move downloaded webcam clip '$id' into place")
             }
             db.recordCachedFile(assetId, "VIDEO", destination.absolutePath, destination.length())

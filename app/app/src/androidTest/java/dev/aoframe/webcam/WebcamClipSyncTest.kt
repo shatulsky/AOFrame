@@ -6,11 +6,14 @@ import dev.aoframe.cache.assetCacheDir
 import dev.aoframe.immich.ImmichAssetType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -207,13 +210,15 @@ class WebcamClipSyncTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val syncer = syncTwoCameras()
         val dropped = clipFile("webcam-cam-b")!!
-        val halfDownloaded = java.io.File(dropped.path + ".tmp").apply { writeText("half") }
+        val halfDownloaded = listOf(".tmp", ".7.tmp").map { suffix ->
+            java.io.File(dropped.path + suffix).apply { writeText("half") }
+        }
 
         server.dispatcher = gateWithCameras("""{"clips":["cam-a"]}""")
         syncer.sync()
 
         assertEquals(false, dropped.exists())
-        assertEquals(false, halfDownloaded.exists())
+        assertEquals(emptyList<Any>(), halfDownloaded.filter { it.exists() })
         assertEquals(null, clipFile("webcam-cam-b"))
         assertEquals(false, "cam-b" in WebcamSyncState.load(context))
         assertTrue(clipFile("webcam-cam-a")!!.exists())
@@ -318,6 +323,51 @@ class WebcamClipSyncTest {
 
         assertEquals(listOf("webcam-cam-a"), older)
         assertNoTraceOfCamB()
+    }
+
+    // The first download is slow: the second one starts and ends while the
+    // first is half written.
+    @Test
+    fun twoOverlappingDownloadsOfOneCameraDoNotDamageTheClip() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val slowBody = "a".repeat(128 * 1024)
+        val first = AtomicBoolean(true)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.path == "/webcam/clips" -> MockResponse().setBody("""{"clips":["cam-a"]}""")
+                first.getAndSet(false) ->
+                    MockResponse().setBody(slowBody).throttleBody(64L * 1024, 2, TimeUnit.SECONDS)
+                else -> MockResponse().setBody("short")
+            }
+        }
+        val older = async(Dispatchers.IO) { sync().sync() }
+        withTimeout(10_000) {
+            while (assetCacheDir(context).listFiles().orEmpty().none { it.name.endsWith(".tmp") && it.length() > 0 }) {
+                delay(10)
+            }
+        }
+
+        val newer = sync().sync()
+
+        assertEquals(listOf("webcam-cam-a"), newer.map { it.id })
+        assertEquals(listOf("webcam-cam-a"), older.await().map { it.id })
+        // The one that ends last wins, whole.
+        assertEquals(slowBody, clipFile("webcam-cam-a")!!.readText())
+    }
+
+    @Test
+    fun aBrokenDownloadLeavesNoTempFile() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/webcam/clips" -> MockResponse().setBody("""{"clips":["cam-a"]}""")
+                else -> MockResponse().setBody("a".repeat(128 * 1024))
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+            }
+        }
+
+        assertEquals(emptyList<Any>(), sync().sync())
+        assertEquals(emptyList<String>(), assetCacheDir(context).list().orEmpty().filter { it.endsWith(".tmp") })
     }
 
     // forceRefreshOnPi()/isCycleInProgress() back the on-screen webcam-only
