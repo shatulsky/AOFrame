@@ -92,6 +92,9 @@ class WebcamClipSync(
             return@withContext emptyList()
         }
 
+        // Before the downloads: they are slow, and can be cancelled.
+        removeDroppedClips(ids)
+
         val assets = mutableListOf<ImmichAsset>()
         for (id in ids) {
             try {
@@ -101,7 +104,6 @@ class WebcamClipSync(
                 Log.w(TAG, "Failed to download webcam clip '$id' - omitting from this rotation", error)
             }
         }
-        removeDroppedClips(ids)
         assets
     }
 
@@ -123,10 +125,14 @@ class WebcamClipSync(
     // not stay on the frame.
     private fun removeDroppedClips(manifest: List<String>) {
         for (id in clipIdsOnDisk() - manifest.toSet()) {
-            File(cacheDir, "webcam-$id-video").delete()
-            File(cacheDir, "webcam-$id-video.tmp").delete()
-            db.deleteCachedFiles("webcam-$id")
-            WebcamSyncState.forget(context, id)
+            try {
+                File(cacheDir, "webcam-$id-video").delete()
+                File(cacheDir, "webcam-$id-video.tmp").delete()
+                db.deleteCachedFiles("webcam-$id")
+                WebcamSyncState.forget(context, id)
+            } catch (error: Exception) {
+                Log.w(TAG, "Failed to remove the clip of dropped webcam '$id'", error)
+            }
         }
     }
 

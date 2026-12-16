@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
     // Snapshot of whatever non-webcam assets were on screen right before
     // switching into webcam-only mode - see toggleWebcamOnlyMode()'s own
     // comment for why this exists.
+    private var webcamTogglePresses = 0
     private var lastNonWebcamAssets: List<ImmichAsset>? = null
     // Debounces onScreenWoke() against rapid repeated onResume() calls -
     // see WakeRefreshGate's own comment.
@@ -606,6 +607,7 @@ class MainActivity : ComponentActivity() {
     // so what's on screen is upgraded to the freshest data shortly after
     // instead of gating the switch on it.
     private fun toggleWebcamOnlyMode() {
+        val press = ++webcamTogglePresses
         lifecycleScope.launch {
             val nowEnabled = !WebcamTestModeStore.load(this@MainActivity).enabled
             WebcamTestModeStore.save(this@MainActivity, WebcamTestModeConfig(nowEnabled))
@@ -618,9 +620,9 @@ class MainActivity : ComponentActivity() {
             } else {
                 lastNonWebcamAssets
             }
-            // cachedAssets() waits for the gate: a second press may have
-            // switched the mode back in the meantime.
-            if (WebcamTestModeStore.load(this@MainActivity).enabled != nowEnabled) return@launch
+            // cachedAssets() waits for the gate: a later press owns the
+            // screen now.
+            if (press != webcamTogglePresses) return@launch
 
             if (!cached.isNullOrEmpty()) {
                 slideshowRenderer.start(cached)

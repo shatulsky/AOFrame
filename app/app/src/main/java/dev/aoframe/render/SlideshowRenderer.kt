@@ -3,7 +3,9 @@ package dev.aoframe.render
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.BitmapFactory
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -141,6 +143,9 @@ class SlideshowRenderer(
     // resumeIfPaused() no-op if called when nothing's actually paused
     // (e.g. a spurious onResume() with no matching onPause()).
     private var isPaused = false
+    // True when no asset of the rotation has a file to play (see
+    // showNothing()); the next updateAssets() then starts it again.
+    private var isStalled = false
     private var preloadedBitmap: Bitmap? = null
     private var preloadedForIndex = -1
     private var preloadedBackdropBitmap: Bitmap? = null
@@ -219,6 +224,7 @@ class SlideshowRenderer(
         preloadedForIndex = -1
         preloadedBackdropBitmap = null
         preloadedBackdropForIndex = -1
+        if (isStalled && !isPaused) showCurrent()
     }
 
     // Manual "shuffle photos" action (/frameo/settings)
@@ -313,6 +319,7 @@ class SlideshowRenderer(
         // so a later real onResume() doesn't re-render on top of one that
         // already happened for another reason.
         isPaused = false
+        isStalled = false
         cancelSlideTimers()
         val generation = ++renderGeneration
         val asset = playlist.current ?: return
@@ -411,7 +418,9 @@ class SlideshowRenderer(
     private fun showVideo(asset: ImmichAsset, generation: Int) {
         val path = db.cachedFilePath(asset.id, "VIDEO")
         if (path == null || !File(path).exists()) {
-            advanceToNext()
+            // advanceToNext() comes straight back here, so it needs an
+            // asset that ends the chain, or the stack overflows.
+            if (playlist.items.any(::canShow)) advanceToNext() else showNothing()
             return
         }
         // The cover (photo views) stays exactly as it is until the first
@@ -658,4 +667,21 @@ class SlideshowRenderer(
     }
 
     private fun advanceToNext() = goToNext()
+
+    private fun canShow(asset: ImmichAsset): Boolean =
+        !asset.isPlayedAsVideo || db.cachedFilePath(asset.id, "VIDEO")?.let { File(it).exists() } == true
+
+    // Every clip is gone (webcam-only mode and the gate dropped every
+    // camera): cover the last frame of the old clip with black.
+    private fun showNothing() {
+        isStalled = true
+        videoActive = false
+        awaitingFirstFrameGeneration = -1
+        player.stop()
+        player.clearMediaItems()
+        photoBackdropView.visibility = View.GONE
+        photoView.setImageDrawable(ColorDrawable(Color.BLACK))
+        photoView.visibility = View.VISIBLE
+        notifyFirstFrameReady()
+    }
 }
