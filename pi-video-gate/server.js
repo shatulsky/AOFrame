@@ -632,7 +632,7 @@ function createGate(config, deps = {}) {
 			// ffmpeg prints a long banner and normal progress (Opening m3u8,
 			// Stream mapping...) to stderr. Only the last lines hold the
 			// failure; the rest is info, so one failed grab stays a small burst.
-			const lines = String(error.message).split("\n").filter((line) => line.trim());
+			const lines = String(error.message).split(/\r\n|\r|\n/).filter((line) => line.trim());
 			const tail = lines.splice(-WEBCAM_ERROR_TAIL_LINES);
 			for (const line of lines) console.log(`[webcam] ${camId} ffmpeg: ${line}`);
 			for (const line of tail) console.error(`[webcam] ERROR ${camId}: ${line}`);
