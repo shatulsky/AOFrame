@@ -356,6 +356,20 @@ class WebcamClipSyncTest {
     }
 
     @Test
+    fun aSyncRemovesTheTempFilesThatAKilledProcessLeft() = runBlocking {
+        val syncer = syncTwoCameras()
+        val clip = clipFile("webcam-cam-a")!!
+        val leftovers = listOf(".tmp", ".9000.tmp").map { suffix ->
+            java.io.File(clip.path + suffix).apply { writeText("half") }
+        }
+
+        syncer.sync()
+
+        assertEquals(emptyList<Any>(), leftovers.filter { it.exists() })
+        assertTrue(clip.exists())
+    }
+
+    @Test
     fun aBrokenDownloadLeavesNoTempFile() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         server.dispatcher = object : Dispatcher() {

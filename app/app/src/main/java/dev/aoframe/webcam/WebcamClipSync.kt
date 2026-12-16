@@ -39,6 +39,7 @@ private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 private val clipLock = Any()
 private val manifestRequests = AtomicLong()
 private val downloads = AtomicLong()
+private val activeTempFiles = mutableSetOf<String>()
 private var newestRequest = 0L
 private var newestManifest = emptySet<String>()
 
@@ -247,17 +248,27 @@ class WebcamClipSync(
     private fun downloadClip(id: String) {
         val assetId = "webcam-$id"
         val destination = File(cacheDir, "$assetId-video")
-        // The counter restarts with the process, so a file that a killed
-        // process left behind is overwritten later.
         val tempFile = File(cacheDir, "$assetId-video.${downloads.incrementAndGet()}.tmp")
         val request = Request.Builder().url("$videoGateBaseUrl/webcam/clip/$id").get().build()
+        synchronized(clipLock) {
+            removeLeftoverTempFiles(id)
+            activeTempFiles.add(tempFile.name)
+        }
         try {
             fetchClip(request, id, tempFile)
             publishClip(id, assetId, tempFile, destination)
         } finally {
             // Gone already after a successful rename.
             tempFile.delete()
+            synchronized(clipLock) { activeTempFiles.remove(tempFile.name) }
         }
+    }
+
+    // A killed process leaves its temp file behind. Call under clipLock.
+    private fun removeLeftoverTempFiles(id: String) {
+        clipFilesOnDisk()
+            .filter { (camera, name) -> camera == id && name.endsWith(".tmp") && name !in activeTempFiles }
+            .forEach { File(cacheDir, it.second).delete() }
     }
 
     private fun fetchClip(request: Request, id: String, tempFile: File) {
