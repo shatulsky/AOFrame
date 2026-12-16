@@ -587,8 +587,8 @@ class MainActivity : ComponentActivity() {
     // Both directions already have everything they need sitting on the
     // frame from the last real sync - there's no reason to block the
     // switch on a fresh network round trip:
-    //  - Turning ON: WebcamClipSync.cachedAssets() reads back whatever
-    //    clips are already downloaded (no manifest fetch, no re-download -
+    //  - Turning ON: WebcamClipSync.cachedAssets() reads back the
+    //    downloaded clips of the gate's current cameras (no re-download -
     //    sync() always re-downloads unconditionally, see its own comment,
     //    which is fine for a background refresh but wasteful to block a
     //    button press on when the clips likely haven't changed).
@@ -618,6 +618,9 @@ class MainActivity : ComponentActivity() {
             } else {
                 lastNonWebcamAssets
             }
+            // cachedAssets() waits for the gate: a second press may have
+            // switched the mode back in the meantime.
+            if (WebcamTestModeStore.load(this@MainActivity).enabled != nowEnabled) return@launch
 
             if (!cached.isNullOrEmpty()) {
                 slideshowRenderer.start(cached)

@@ -33,12 +33,14 @@ object WebcamSyncState {
         }
     }
 
-    fun recordSynced(context: Context, camId: String) {
-        val file = File(context.filesDir, FILE_NAME)
-        val current = load(context)
-        val updated = JSONObject()
-        for ((id, at) in current) updated.put(id, at)
-        updated.put(camId, System.currentTimeMillis())
-        file.writeText(updated.toString())
+    fun recordSynced(context: Context, camId: String) =
+        save(context, load(context) + (camId to System.currentTimeMillis()))
+
+    fun forget(context: Context, camId: String) = save(context, load(context) - camId)
+
+    private fun save(context: Context, synced: Map<String, Long>) {
+        val json = JSONObject()
+        for ((id, at) in synced) json.put(id, at)
+        File(context.filesDir, FILE_NAME).writeText(json.toString())
     }
 }

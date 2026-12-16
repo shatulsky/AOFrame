@@ -180,6 +180,80 @@ class WebcamClipSyncTest {
         assertEquals(true, sync().isFeatureEnabled())
     }
 
+    private fun gateWithCameras(manifest: String) = object : Dispatcher() {
+        override fun dispatch(request: RecordedRequest): MockResponse = when {
+            request.path == "/webcam/clips" -> MockResponse().setBody(manifest)
+            request.path!!.startsWith("/webcam/clip/") -> MockResponse().setBody("clip-bytes")
+            else -> MockResponse().setResponseCode(404)
+        }
+    }
+
+    private fun syncTwoCameras(): WebcamClipSync = sync().also {
+        server.dispatcher = gateWithCameras("""{"clips":["cam-a","cam-b"]}""")
+        runBlocking { it.sync() }
+    }
+
+    private fun clipFile(assetId: String): java.io.File? =
+        db.cachedFilePath(assetId, "VIDEO")?.let { java.io.File(it) }
+
+    @Test
+    fun aSyncRemovesEverythingOfACameraTheGateDropped() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val syncer = syncTwoCameras()
+        val dropped = clipFile("webcam-cam-b")!!
+        val halfDownloaded = java.io.File(dropped.path + ".tmp").apply { writeText("half") }
+
+        server.dispatcher = gateWithCameras("""{"clips":["cam-a"]}""")
+        syncer.sync()
+
+        assertEquals(false, dropped.exists())
+        assertEquals(false, halfDownloaded.exists())
+        assertEquals(null, clipFile("webcam-cam-b"))
+        assertEquals(false, "cam-b" in WebcamSyncState.load(context))
+        assertTrue(clipFile("webcam-cam-a")!!.exists())
+    }
+
+    @Test
+    fun cachedAssetsReturnsOnlyCamerasOfTheCurrentManifest() = runBlocking {
+        val syncer = syncTwoCameras()
+        val dropped = clipFile("webcam-cam-b")!!
+
+        server.dispatcher = gateWithCameras("""{"clips":["cam-a","cam-never-downloaded"]}""")
+
+        assertEquals(listOf("webcam-cam-a"), syncer.cachedAssets().map { it.id })
+        assertEquals(false, dropped.exists())
+    }
+
+    @Test
+    fun anEmptyManifestRemovesEveryClip() = runBlocking {
+        val syncer = syncTwoCameras()
+
+        server.dispatcher = gateWithCameras("""{"clips":[]}""")
+
+        assertEquals(emptyList<Any>(), syncer.cachedAssets())
+        assertEquals(null, clipFile("webcam-cam-a"))
+    }
+
+    @Test
+    fun aReplyWithoutAClipListRemovesNothing() = runBlocking {
+        val syncer = syncTwoCameras()
+
+        server.dispatcher = gateWithCameras("""{"error":"starting"}""")
+        syncer.sync()
+
+        assertEquals(setOf("webcam-cam-a", "webcam-cam-b"), syncer.cachedAssets().map { it.id }.toSet())
+    }
+
+    @Test
+    fun anUnreachableGateKeepsTheClipsOnDisk() = runBlocking {
+        val syncer = syncTwoCameras()
+
+        server.shutdown()
+        syncer.sync()
+
+        assertEquals(setOf("webcam-cam-a", "webcam-cam-b"), syncer.cachedAssets().map { it.id }.toSet())
+    }
+
     // forceRefreshOnPi()/isCycleInProgress() back the on-screen webcam-only
     // button's "force capture, wait for it" flow (MainActivity.
     // forceWebcamRefreshThenShow()) - both talk to pi-video-gate directly,

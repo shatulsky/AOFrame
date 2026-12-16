@@ -88,6 +88,10 @@ Unlike the config endpoints above, flipping this one is deliberately
 disruptive — it immediately restarts the slideshow to show the effect
 right away, rather than waiting for the next natural transition.
 
+The app removes the downloaded clip of a camera that is not in the video
+gate's list (`GET /webcam/clips`). If the gate does not answer, the app keeps
+the clips it has.
+
 ## `POST /action/refresh-webcam`
 
 Fire-and-forget: re-syncs webcam clips only, without touching your photo

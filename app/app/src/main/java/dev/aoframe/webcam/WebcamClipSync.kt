@@ -26,6 +26,10 @@ private const val TAG = "WebcamClipSync"
 private const val PLACEHOLDER_WIDTH = 1920
 private const val PLACEHOLDER_HEIGHT = 1080
 
+private const val MANIFEST_QUICK_TIMEOUT_SECONDS = 3L
+
+private val CLIP_FILE_NAME = Regex("webcam-(.+)-video(\\.tmp)?")
+
 private val JSON_MEDIA_TYPE = "application/json".toMediaType()
 
 /**
@@ -57,29 +61,23 @@ class WebcamClipSync(
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    // Network-free companion to sync() below - backs the on-screen webcam
-    // button's instant switch (MainActivity.toggleWebcamOnlyMode()), which
-    // wants to show whatever's already on disk from the last sync()
-    // immediately rather than block on a fresh manifest fetch + re-download
-    // of clips that likely haven't changed. Reads WebcamSyncState's
-    // per-camera "last downloaded" record (a local file, not the gate's
-    // manifest) and keeps only the ones whose clip file is still actually
-    // present - covers a fresh install/filesDir wipe (which clears
-    // WebcamSyncState too, so this naturally returns empty then) and any
-    // camera dropped mid-sync last time. Empty return means "nothing cached
-    // yet", and callers fall back to the real sync() in that case.
-    fun cachedAssets(): List<ImmichAsset> =
-        WebcamSyncState.load(context).keys
-            .filter { id -> File(cacheDir, "webcam-$id-video").exists() }
-            .map { id ->
-                ImmichAsset(
-                    id = "webcam-$id",
-                    type = ImmichAssetType.VIDEO,
-                    videoId = null,
-                    width = PLACEHOLDER_WIDTH,
-                    height = PLACEHOLDER_HEIGHT
-                )
-            }
+    // Companion to sync() below for the on-screen webcam button's instant
+    // switch (MainActivity.toggleWebcamOnlyMode()): shows the clips already
+    // on disk instead of waiting for a re-download. It still asks the gate
+    // for the manifest (cheap, short timeout), so a camera that the gate
+    // dropped since the last sync() is not shown. If the gate does not
+    // answer, the files on disk are those of the last manifest that did
+    // arrive. Empty return means "nothing cached yet", and callers fall
+    // back to the real sync() in that case.
+    suspend fun cachedAssets(): List<ImmichAsset> = withContext(Dispatchers.IO) {
+        val ids = try {
+            fetchManifest(MANIFEST_QUICK_TIMEOUT_SECONDS).also(::removeDroppedClips)
+        } catch (error: Exception) {
+            Log.w(TAG, "Failed to fetch webcam manifest - using the clips on disk", error)
+            clipIdsOnDisk()
+        }
+        ids.filter { id -> File(cacheDir, "webcam-$id-video").exists() }.map(::clipAsset)
+    }
 
     // Any per-camera or manifest-fetch failure is caught here and simply
     // omits that camera from the returned list, never fails the whole
@@ -98,20 +96,38 @@ class WebcamClipSync(
         for (id in ids) {
             try {
                 downloadClip(id)
-                assets.add(
-                    ImmichAsset(
-                        id = "webcam-$id",
-                        type = ImmichAssetType.VIDEO,
-                        videoId = null,
-                        width = PLACEHOLDER_WIDTH,
-                        height = PLACEHOLDER_HEIGHT
-                    )
-                )
+                assets.add(clipAsset(id))
             } catch (error: Exception) {
                 Log.w(TAG, "Failed to download webcam clip '$id' - omitting from this rotation", error)
             }
         }
+        removeDroppedClips(ids)
         assets
+    }
+
+    private fun clipAsset(id: String) = ImmichAsset(
+        id = "webcam-$id",
+        type = ImmichAssetType.VIDEO,
+        videoId = null,
+        width = PLACEHOLDER_WIDTH,
+        height = PLACEHOLDER_HEIGHT
+    )
+
+    private fun clipIdsOnDisk(): List<String> =
+        cacheDir.list().orEmpty()
+            .mapNotNull { name -> CLIP_FILE_NAME.matchEntire(name)?.groupValues?.get(1) }
+            .distinct()
+
+    // Only call with a manifest that the gate really sent. A camera that
+    // is not in it (removed, stale, or the feature is switched off) must
+    // not stay on the frame.
+    private fun removeDroppedClips(manifest: List<String>) {
+        for (id in clipIdsOnDisk() - manifest.toSet()) {
+            File(cacheDir, "webcam-$id-video").delete()
+            File(cacheDir, "webcam-$id-video.tmp").delete()
+            db.deleteCachedFiles("webcam-$id")
+            WebcamSyncState.forget(context, id)
+        }
     }
 
     // Backs the on-screen webcam-only button - the video-transcode gate's
@@ -171,12 +187,15 @@ class WebcamClipSync(
         }
     }
 
-    private fun fetchManifest(): List<String> {
+    private fun fetchManifest(timeoutSeconds: Long = 0): List<String> {
         val request = Request.Builder().url("$videoGateBaseUrl/webcam/clips").get().build()
-        http.newCall(request).execute().use { response ->
+        val call = http.newCall(request)
+        // 0 keeps only the client's own connect and read timeouts.
+        call.timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
+        call.execute().use { response ->
             if (!response.isSuccessful) throw IOException("webcam manifest fetch failed: ${response.code}")
             val body = response.body?.string().orEmpty()
-            val clips = JSONObject(body).optJSONArray("clips") ?: return emptyList()
+            val clips = JSONObject(body).getJSONArray("clips")
             return (0 until clips.length()).map { clips.getString(it) }
         }
     }

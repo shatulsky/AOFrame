@@ -170,6 +170,10 @@ class AssetCacheDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, 
         }
     }
 
+    fun deleteCachedFiles(assetId: String) {
+        writableDatabase.delete("cached_files", "asset_id = ?", arrayOf(assetId))
+    }
+
     fun recordCachedFile(assetId: String, kind: String, localPath: String, byteSize: Long) {
         val values = ContentValues().apply {
             put("asset_id", assetId)
