@@ -615,6 +615,7 @@ function createGate(config, deps = {}) {
 	// cycle. Counts are in memory only - a restart starts them from zero.
 	const WEBCAM_FAILURE_ALERT_AFTER = 3;
 	const webcamConsecutiveFailures = new Map();
+	const WEBCAM_ERROR_TAIL_LINES = 4;
 
 	// A source that plays audio only makes ffmpeg exit at once with this
 	// message. The cause is at the source and it comes and goes, so it never
@@ -628,9 +629,13 @@ function createGate(config, deps = {}) {
 			console.warn(`[webcam] ${camId} grab failed (${failures} in a row): the stream has no video - keeping previous clip if any`);
 		} else if (failures === WEBCAM_FAILURE_ALERT_AFTER) {
 			console.error(`[webcam] ERROR ${camId} grab failed ${failures} cycles in a row - keeping previous clip if any. ffmpeg output:`);
-			for (const line of String(error.message).split("\n")) {
-				if (line.trim()) console.error(`[webcam] ERROR ${camId}: ${line}`);
-			}
+			// ffmpeg prints a long banner and normal progress (Opening m3u8,
+			// Stream mapping...) to stderr. Only the last lines hold the
+			// failure; the rest is info, so one failed grab stays a small burst.
+			const lines = String(error.message).split("\n").filter((line) => line.trim());
+			const tail = lines.splice(-WEBCAM_ERROR_TAIL_LINES);
+			for (const line of lines) console.log(`[webcam] ${camId} ffmpeg: ${line}`);
+			for (const line of tail) console.error(`[webcam] ERROR ${camId}: ${line}`);
 		} else {
 			const reason = error.frozenStream ? ": stream looks frozen, the clip repeats the previous one" : "";
 			console.warn(`[webcam] ${camId} grab failed (${failures} in a row)${reason} - keeping previous clip if any`);

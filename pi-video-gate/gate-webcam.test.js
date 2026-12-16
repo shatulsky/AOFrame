@@ -79,6 +79,17 @@ test("failures: a warning each time, the ffmpeg output as ERROR lines only on th
 	]);
 });
 
+test("a long ffmpeg output: only the last lines are ERROR, the progress lines are info", async (t) => {
+	const log = quiet(t);
+	const lines = ["Opening 'a.m3u8' for reading", "Skip ('#EXT-X-VERSION:3')", "Stream mapping:", "Press [q] to stop", "Server returned 404", "Connection reset"];
+	const noisy = fakeExec({ ffmpeg: () => ({ error: new Error(lines.join("\n")) }) });
+	const g = gateWith(t, { config: { webcams: [CAMS[1]] }, exec: noisy });
+	for (let i = 0; i < 3; i++) await g.gate.captureWebcamCycle();
+	assert.equal(log.error.filter((l) => l.includes("ERROR square")).length, 5);
+	assert.ok(!log.error.some((l) => l.includes("Opening")));
+	assert.ok(log.log.some((l) => l.includes("Opening 'a.m3u8'")));
+});
+
 test("a stream with no video is a source problem: a warning with the reason each cycle, never ERROR lines", async (t) => {
 	const log = quiet(t);
 	const noVideo = fakeExec({ ffmpeg: () => ({ error: new Error("Output file #0 does not contain any stream\nError opening output file") }) });

@@ -105,8 +105,8 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
   and confirm its id drops out of `/webcam/clips` after `MAX_STALE` (3h) while
   the others keep refreshing normally. The log shows one short `grab failed
   (N in a row)` warning per failed cycle. The 3rd consecutive failure of the
-  same camera logs the full ffmpeg output as `[webcam] ERROR <id>: ...` lines
-  (once, for log-based error alerts). A source that plays audio only makes
+  same camera logs the last 4 lines of the ffmpeg output as `[webcam] ERROR <id>: ...` lines
+  (once, for log-based error alerts). The earlier ffmpeg lines (banner, progress) are info lines. A source that plays audio only makes
   ffmpeg fail with `does not contain any stream`. That failure logs only the
   warning `the stream has no video`, never the ERROR lines. A camera whose stream is frozen (the
   new clip is byte-identical to the previous one) counts as a failed grab and
