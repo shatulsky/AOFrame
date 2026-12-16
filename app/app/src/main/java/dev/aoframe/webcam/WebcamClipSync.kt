@@ -17,6 +17,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 private const val TAG = "WebcamClipSync"
 
@@ -31,6 +32,14 @@ private const val MANIFEST_QUICK_TIMEOUT_SECONDS = 3L
 private val CLIP_FILE_NAME = Regex("webcam-(.+)-video(\\.tmp)?")
 
 private val JSON_MEDIA_TYPE = "application/json".toMediaType()
+
+// Syncs overlap, and each caller makes its own WebcamClipSync, so this is
+// shared by all of them. The lock guards the clip files, not the network:
+// no call waits for a download of another.
+private val clipLock = Any()
+private val manifestRequests = AtomicLong()
+private var newestRequest = 0L
+private var newestManifest = emptySet<String>()
 
 /**
  * Parallel, independent cache-registration pipeline for webcam clips
@@ -71,7 +80,7 @@ class WebcamClipSync(
     // back to the real sync() in that case.
     suspend fun cachedAssets(): List<ImmichAsset> = withContext(Dispatchers.IO) {
         val ids = try {
-            fetchManifest(MANIFEST_QUICK_TIMEOUT_SECONDS).also(::removeDroppedClips)
+            fetchAndApplyManifest(MANIFEST_QUICK_TIMEOUT_SECONDS)
         } catch (error: Exception) {
             Log.w(TAG, "Failed to fetch webcam manifest - using the clips on disk", error)
             clipIdsOnDisk()
@@ -86,25 +95,24 @@ class WebcamClipSync(
     // normal Immich asset list.
     suspend fun sync(): List<ImmichAsset> = withContext(Dispatchers.IO) {
         val ids = try {
-            fetchManifest()
+            // Before the downloads: they are slow, and can be cancelled.
+            fetchAndApplyManifest()
         } catch (error: Exception) {
             Log.w(TAG, "Failed to fetch webcam manifest - skipping this sync", error)
             return@withContext emptyList()
         }
 
-        // Before the downloads: they are slow, and can be cancelled.
-        removeDroppedClips(ids)
-
-        val assets = mutableListOf<ImmichAsset>()
+        val downloaded = mutableListOf<String>()
         for (id in ids) {
             try {
                 downloadClip(id)
-                assets.add(clipAsset(id))
+                downloaded.add(id)
             } catch (error: Exception) {
                 Log.w(TAG, "Failed to download webcam clip '$id' - omitting from this rotation", error)
             }
         }
-        assets
+        // A newer manifest can drop a camera while this sync downloads.
+        synchronized(clipLock) { downloaded.filter { it in newestManifest } }.map(::clipAsset)
     }
 
     private fun clipAsset(id: String) = ImmichAsset(
@@ -120,11 +128,26 @@ class WebcamClipSync(
             .mapNotNull { name -> CLIP_FILE_NAME.matchEntire(name)?.groupValues?.get(1) }
             .distinct()
 
+    // Returns the cameras of the newest manifest. The reply to an older
+    // request can arrive last: it must not replace a newer one.
+    private fun fetchAndApplyManifest(timeoutSeconds: Long = 0): List<String> {
+        val requestNumber = manifestRequests.incrementAndGet()
+        val manifest = fetchManifest(timeoutSeconds)
+        return synchronized(clipLock) {
+            if (requestNumber > newestRequest) {
+                newestRequest = requestNumber
+                newestManifest = manifest.toSet()
+                removeDroppedClips(newestManifest)
+            }
+            newestManifest.toList()
+        }
+    }
+
     // Only call with a manifest that the gate really sent. A camera that
     // is not in it (removed, stale, or the feature is switched off) must
     // not stay on the frame.
-    private fun removeDroppedClips(manifest: List<String>) {
-        for (id in clipIdsOnDisk() - manifest.toSet()) {
+    private fun removeDroppedClips(manifest: Set<String>) {
+        for (id in clipIdsOnDisk() - manifest) {
             try {
                 File(cacheDir, "webcam-$id-video").delete()
                 File(cacheDir, "webcam-$id-video.tmp").delete()
@@ -230,11 +253,17 @@ class WebcamClipSync(
                 tempFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
-        if (!tempFile.renameTo(destination)) {
-            tempFile.delete()
-            throw IOException("failed to move downloaded webcam clip '$id' into place")
+        synchronized(clipLock) {
+            if (id !in newestManifest) {
+                tempFile.delete()
+                throw IOException("webcam '$id' was dropped during the download")
+            }
+            if (!tempFile.renameTo(destination)) {
+                tempFile.delete()
+                throw IOException("failed to move downloaded webcam clip '$id' into place")
+            }
+            db.recordCachedFile(assetId, "VIDEO", destination.absolutePath, destination.length())
+            WebcamSyncState.recordSynced(context, id)
         }
-        db.recordCachedFile(assetId, "VIDEO", destination.absolutePath, destination.length())
-        WebcamSyncState.recordSynced(context, id)
     }
 }

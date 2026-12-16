@@ -2,7 +2,10 @@ package dev.aoframe.webcam
 
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.aoframe.cache.AssetCacheDatabase
+import dev.aoframe.cache.assetCacheDir
 import dev.aoframe.immich.ImmichAssetType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -13,6 +16,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Fast, deterministic tests for WebcamClipSync's manifest handling and
@@ -252,6 +258,66 @@ class WebcamClipSyncTest {
         syncer.sync()
 
         assertEquals(setOf("webcam-cam-a", "webcam-cam-b"), syncer.cachedAssets().map { it.id }.toSet())
+    }
+
+    // Starts a sync, holds the gate's reply to `heldPath`, lets a second
+    // sync see that cam-b is gone, then releases the first one.
+    private fun overlapTwoSyncs(heldPath: String): List<String> = runBlocking {
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val holdNext = AtomicBoolean(true)
+        // cam-b first: a held cam-a means cam-b is already on disk.
+        var manifest = """{"clips":["cam-b","cam-a"]}"""
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                // Read before the wait: the held reply keeps the old list.
+                val reply = if (request.path == "/webcam/clips") manifest else "clip-bytes"
+                if (request.path == heldPath && holdNext.getAndSet(false)) {
+                    held.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                }
+                return MockResponse().setBody(reply)
+            }
+        }
+        val older = async(Dispatchers.IO) { sync().sync() }
+        assertTrue(held.await(10, TimeUnit.SECONDS))
+
+        manifest = """{"clips":["cam-a"]}"""
+        sync().sync()
+        release.countDown()
+
+        older.await().map { it.id }
+    }
+
+    private fun assertNoTraceOfCamB() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        assertEquals(null, clipFile("webcam-cam-b"))
+        assertEquals(emptyList<String>(), assetCacheDir(context).list().orEmpty().filter { "cam-b" in it })
+        assertEquals(false, "cam-b" in WebcamSyncState.load(context))
+    }
+
+    @Test
+    fun aDownloadThatEndsAfterANewerSyncDoesNotRestoreADroppedCamera() {
+        val older = overlapTwoSyncs("/webcam/clip/cam-b")
+
+        assertEquals(listOf("webcam-cam-a"), older)
+        assertNoTraceOfCamB()
+    }
+
+    @Test
+    fun aDroppedCameraDownloadedBeforeTheNewerSyncIsNotReturned() {
+        val older = overlapTwoSyncs("/webcam/clip/cam-a")
+
+        assertEquals(listOf("webcam-cam-a"), older)
+        assertNoTraceOfCamB()
+    }
+
+    @Test
+    fun aLateReplyToAnOlderManifestRequestDoesNotRestoreADroppedCamera() {
+        val older = overlapTwoSyncs("/webcam/clips")
+
+        assertEquals(listOf("webcam-cam-a"), older)
+        assertNoTraceOfCamB()
     }
 
     // forceRefreshOnPi()/isCycleInProgress() back the on-screen webcam-only
