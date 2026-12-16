@@ -6,8 +6,12 @@ import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.io.File
+import java.io.IOException
 
 /**
  * Fast, deterministic JSON/HTTP-parsing tests for ImmichClient, using
@@ -211,5 +215,136 @@ class ImmichClientTest {
         val target = client.fetchFaceTarget("some-id")
 
         assertNull(target)
+    }
+
+    @Test
+    fun aResponseWithoutAnAssetsObjectOrItemsGivesAnEmptyList() = runBlocking {
+        server.enqueue(MockResponse().setBody("{}"))
+        assertEquals(emptyList<ImmichAsset>(), client.fetchAssetsOfType("IMAGE"))
+
+        server.enqueue(MockResponse().setBody("""{"assets": {}}"""))
+        assertEquals(emptyList<ImmichAsset>(), client.fetchAssetsOfType("VIDEO"))
+    }
+
+    @Test
+    fun anAssetWithNoSizeFieldsGetsZeroAndAVideoKeepsItsType() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"assets": {"items": [{"id": "v"}]}}"""))
+
+        val results = client.fetchAssetsOfType("VIDEO")
+
+        assertEquals(ImmichAssetType.VIDEO, results[0].type)
+        assertEquals(0, results[0].width)
+        assertEquals(0, results[0].height)
+        assertNull(results[0].videoId)
+    }
+
+    @Test
+    fun anEmptyLivePhotoVideoIdIsNotALivePhoto() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"assets": {"items": [{"id": "a", "livePhotoVideoId": ""}]}}"""))
+        assertEquals(ImmichAssetType.IMAGE, client.fetchAssetsOfType("IMAGE")[0].type)
+    }
+
+    @Test
+    fun paginationStopsWhenNextPageIsJsonNullOrThePageIsEmpty() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"assets": {"items": [{"id": "a"}], "nextPage": null}}"""))
+        assertEquals(1, client.fetchAssetsOfType("IMAGE").size)
+        assertEquals(1, server.requestCount)
+
+        server.enqueue(MockResponse().setBody("""{"assets": {"items": [], "nextPage": "2"}}"""))
+        assertEquals(0, client.fetchAssetsOfType("IMAGE").size)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun anHttpErrorFromTheSearchThrowsWithTheStatus() {
+        server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
+        try {
+            runBlocking { client.fetchAssetsOfType("IMAGE") }
+            fail("expected IOException")
+        } catch (error: IOException) {
+            assertTrue(error.message!!.contains("500"))
+        }
+    }
+
+    @Test
+    fun fetchFaceTargetReturnsNullWhenTheRequestFails() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertNull(client.fetchFaceTarget("some-id"))
+    }
+
+    @Test
+    fun downloadToFileUsesAnAbsoluteUrlAsIsAndSendsTheApiKey() = runBlocking {
+        val other = MockWebServer().also { it.start() }
+        try {
+            other.enqueue(MockResponse().setBody("clip-bytes"))
+            val target = File.createTempFile("dl-", ".mp4").also { it.delete() }
+
+            client.downloadToFile(other.url("/video/x.mp4").toString(), target)
+
+            assertEquals("clip-bytes", target.readText())
+            assertEquals(0, server.requestCount)
+            assertEquals("test-key", other.takeRequest().getHeader("x-api-key"))
+            target.delete()
+            Unit
+        } finally {
+            other.shutdown()
+        }
+    }
+
+    @Test
+    fun downloadToFilePrefixesARelativePathWithTheBaseUrlAndLeavesNoPartFile() = runBlocking {
+        server.enqueue(MockResponse().setBody("photo"))
+        val dir = File(System.getProperty("java.io.tmpdir"), "immich-dl-${System.nanoTime()}")
+        val target = File(dir, "a.jpg")
+
+        client.downloadToFile("/api/assets/1/thumbnail", target)
+
+        assertEquals("/api/assets/1/thumbnail", server.takeRequest().path)
+        assertEquals("photo", target.readText())
+        assertEquals(listOf("a.jpg"), dir.list()!!.toList())
+        dir.deleteRecursively()
+        Unit
+    }
+
+    @Test
+    fun downloadToFileThrowsOnAnHttpErrorAndWritesNothing() {
+        server.enqueue(MockResponse().setResponseCode(404))
+        val target = File.createTempFile("dl-", ".jpg").also { it.delete() }
+        try {
+            runBlocking { client.downloadToFile("/api/assets/x/thumbnail", target) }
+            fail("expected IOException")
+        } catch (error: IOException) {
+            assertTrue(error.message!!.contains("404"))
+        }
+        assertTrue(!target.exists())
+    }
+
+    @Test
+    fun contentLengthReadsTheHeadAnswerOfARelativeOrAbsolutePath() = runBlocking {
+        server.enqueue(MockResponse().setHeader("Content-Length", "1234"))
+        assertEquals(1234L, client.contentLength("/api/assets/1/original"))
+        val request = server.takeRequest()
+        assertEquals("HEAD", request.method)
+        assertEquals("test-key", request.getHeader("x-api-key"))
+
+        val other = MockWebServer().also { it.start() }
+        try {
+            other.enqueue(MockResponse().setHeader("Content-Length", "55"))
+            assertEquals(55L, client.contentLength(other.url("/v.mp4").toString()))
+            assertEquals(1, server.requestCount)
+        } finally {
+            other.shutdown()
+        }
+    }
+
+    @Test
+    fun contentLengthIsNullOnAnErrorStatusOrAnUnreachableServer() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404))
+        assertNull(client.contentLength("/api/assets/1/original"))
+
+        val dead = MockWebServer().also { it.start() }
+        val url = dead.url("/v.mp4").toString()
+        dead.shutdown()
+        assertNull(client.contentLength(url))
     }
 }

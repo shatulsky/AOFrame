@@ -36,7 +36,7 @@ import dev.aoframe.nightmode.NightModeController
 import dev.aoframe.nightmode.NightModeStore
 import dev.aoframe.render.SlideshowRenderer
 import dev.aoframe.slideshowsettings.SlideshowSettingsStore
-import dev.aoframe.cache.retryUpTo
+import dev.aoframe.cache.PhotoSourceSync
 import dev.aoframe.weather.WeatherClient
 import dev.aoframe.weather.WeatherDisplayRules
 import dev.aoframe.weather.WeatherRefreshLoop
@@ -796,54 +796,22 @@ class MainActivity : ComponentActivity() {
         // stays consistent for free.
         val webcamOnly = WebcamTestModeStore.load(this@MainActivity).enabled
         slideshowRenderer.setShuffleEnabled(!webcamOnly)
-        if (webcamOnly) {
-            return WebcamClipSync(this@MainActivity, assetCacheDatabase).sync()
-        }
 
-        val secrets = ImmichSecretsStore.load(this@MainActivity)
-
-        // `photoSource: "local"` - a fully self-hosted alternative to
-        // Immich, reading from the AOFrame reference server's CRUD photo
-        // API instead (see localsource/LocalAssetSync.kt). Checked before
-        // the Immich-specific null/blank checks below, since this mode
-        // needs neither baseUrl nor apiKey.
-        if (secrets?.photoSource == "local") {
-            val localServerBaseUrl = secrets.localServerBaseUrl
-            if (localServerBaseUrl.isNullOrBlank()) {
-                Log.w(TAG, "photoSource is 'local' but localServerBaseUrl is not configured - slideshow will stay blank")
-                return null
-            }
-            val sync = LocalAssetSync(this@MainActivity, LocalPhotoClient(localServerBaseUrl), assetCacheDatabase)
-            val localAssets = try {
-                val assets = sync.sync()
-                lastSyncAtMs = System.currentTimeMillis()
-                assets
-            } catch (error: Exception) {
-                Log.e(TAG, "Local photo sync failed", error)
-                return null
-            }
-            return localAssets + syncWebcamAssets()
-        }
-
-        if (secrets == null || secrets.baseUrl.isBlank() || secrets.apiKey.isBlank()) {
-            // Show nothing until immich-secrets.json is provisioned,
-            // rather than crashing.
-            Log.w(TAG, "immich-secrets.json not found - slideshow will stay blank until it's provisioned")
-            return null
-        }
-        val sync = AssetCacheSync(this@MainActivity, ImmichClient(secrets), assetCacheDatabase)
-        val immichAssets = retryUpTo(
-            maxAttempts = SYNC_MAX_ATTEMPTS,
-            retryDelayMs = SYNC_RETRY_DELAY_MS,
+        // The choice of the photo source (local, Immich, missing config,
+        // retries) lives in PhotoSourceSync, which has unit tests.
+        return PhotoSourceSync(
+            syncWebcamOnly = { WebcamClipSync(this@MainActivity, assetCacheDatabase).sync() },
+            syncLocal = { url -> LocalAssetSync(this@MainActivity, LocalPhotoClient(url), assetCacheDatabase).sync() },
+            syncImmich = { secrets -> AssetCacheSync(this@MainActivity, ImmichClient(secrets), assetCacheDatabase).sync() },
+            syncWebcam = { syncWebcamAssets() },
+            onSynced = { lastSyncAtMs = System.currentTimeMillis() },
             delayMs = { delay(it) },
-            onFailure = { attempt, error ->
-                Log.e(TAG, "Slideshow sync failed (attempt $attempt/$SYNC_MAX_ATTEMPTS)", error)
-            }
-        ) {
-            sync.sync().also { lastSyncAtMs = System.currentTimeMillis() }
-        } ?: return null
-
-        return immichAssets + syncWebcamAssets()
+            log = { message, error ->
+                if (error != null) Log.e(TAG, message, error) else Log.w(TAG, message)
+            },
+            maxAttempts = SYNC_MAX_ATTEMPTS,
+            retryDelayMs = SYNC_RETRY_DELAY_MS
+        ).sync(webcamOnly = webcamOnly, secrets = ImmichSecretsStore.load(this@MainActivity))
     }
 
     // Skip re-downloading webcam clips while the screen's actually
