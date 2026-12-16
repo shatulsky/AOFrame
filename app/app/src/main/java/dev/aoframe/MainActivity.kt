@@ -811,7 +811,7 @@ class MainActivity : ComponentActivity() {
             },
             maxAttempts = SYNC_MAX_ATTEMPTS,
             retryDelayMs = SYNC_RETRY_DELAY_MS
-        ).sync(webcamOnly = webcamOnly, secrets = ImmichSecretsStore.load(this@MainActivity))
+        ).sync(webcamOnly = webcamOnly, secrets = if (webcamOnly) null else ImmichSecretsStore.load(this@MainActivity))
     }
 
     // Skip re-downloading webcam clips while the screen's actually

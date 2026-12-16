@@ -91,7 +91,7 @@ class SlideshowRendererPlaybackTest {
     }
 
     @Test
-    fun aPhotoRenderSupersededByNextNeverReachesTheView() {
+    fun onlyTheCurrentPhotoIsDrawnWhenNextIsPressedDuringTheFirstRender() {
         val first = photo("stale-a", 10)
         val second = photo("stale-b", 20)
         lateinit var photoView: RecordingImageView

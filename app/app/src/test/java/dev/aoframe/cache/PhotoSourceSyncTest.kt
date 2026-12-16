@@ -120,4 +120,24 @@ class PhotoSourceSyncTest {
         assertEquals(listOf("local:http://pi"), f.calls)
         assertEquals(emptyList<Long>(), f.waits)
     }
+
+    @Test
+    fun cancellationOfTheLocalSyncIsRethrownNotLoggedAsAFailure() {
+        val f = Fixture()
+        val sync = PhotoSourceSync(
+            syncWebcamOnly = { emptyList() },
+            syncLocal = { throw kotlinx.coroutines.CancellationException("stop") },
+            syncImmich = { emptyList() },
+            syncWebcam = { emptyList() },
+            onSynced = {},
+            delayMs = {},
+            log = { m, _ -> f.logs += m }
+        )
+        try {
+            runBlocking { sync.sync(false, ImmichSecrets(photoSource = "local", localServerBaseUrl = "http://pi")) }
+            org.junit.Assert.fail("expected CancellationException")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            assertEquals(emptyList<String>(), f.logs)
+        }
+    }
 }
