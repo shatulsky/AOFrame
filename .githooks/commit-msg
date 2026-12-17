@@ -4,7 +4,7 @@
 # Enable once per clone with: git config core.hooksPath .githooks
 set -euo pipefail
 msg="$(grep -v '^#' "$1" || true)"
-matches="$(echo "$msg" | grep -InE '\b(card|cards)[ ]*#?[0-9]+|#[0-9]+[^A-Za-z0-9]{0,10}card\b|\(#[0-9]+\)' || true)"
+matches="$(echo "$msg" | grep -iE '\bcards?[^A-Za-z0-9]{0,3}#?[0-9]+|#[0-9]+[^A-Za-z0-9]{0,10}card\b|\(#[0-9]+\)' || true)"
 if [ -n "$matches" ]; then
 	echo "BLOCKED: the commit message names a Trello card number (the board is private)." >&2
 	echo "$matches" | sed 's/^/    /' >&2
