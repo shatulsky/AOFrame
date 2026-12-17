@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Commit-message check for this public repo: the Trello board is private, so a
+# message must not name a card by number.
+# Enable once per clone with: git config core.hooksPath .githooks
+set -euo pipefail
+msg="$(grep -v '^#' "$1" || true)"
+matches="$(echo "$msg" | grep -InE '\b(card|cards)[ ]*#?[0-9]+|#[0-9]+[^A-Za-z0-9]{0,10}card\b|\(#[0-9]+\)' || true)"
+if [ -n "$matches" ]; then
+	echo "BLOCKED: the commit message names a Trello card number (the board is private)." >&2
+	echo "$matches" | sed 's/^/    /' >&2
+	echo "Describe the reason in words instead of a card number." >&2
+	exit 1
+fi

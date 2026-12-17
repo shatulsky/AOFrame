@@ -86,7 +86,7 @@ private const val TAG = "SlideshowRenderer"
  * ValueAnimator on scale/pivot, not raw Matrix or Compose - see
  * applyKenBurns()'s own comment) for photos/Live Photo stills, Media3
  * ExoPlayer for video/Live Photo clips - ONE player on ONE permanently
- * attached SurfaceView under the photo views (card 22 spike, see the
+ * attached SurfaceView under the photo views (see the
  * layout's PlayerView comment). The photo views are the cover: a video is
  * shown by hiding them after onRenderedFirstFrame(), a photo is shown by
  * drawing it first and only then pausing the player. The surface itself is

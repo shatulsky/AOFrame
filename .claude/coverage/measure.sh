@@ -33,7 +33,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && { pwd -W 2>/dev/null || pwd
 OUT="$ROOT/coverage-report"
 FLOOR_LINES=85
 FLOOR_BRANCHES=75
-# Time budget per block, in seconds (card 565): over it, a full run FAILS and the
+# Time budget per block, in seconds: over it, a full run FAILS and the
 # pre-commit hook only warns. A block may have its own (6th and 7th argument of
 # `floor`: hook, full); write each one, with the reason, in notes.md.
 BUDGET_HOOK=60
@@ -50,7 +50,7 @@ PY="$(command -v python || command -v python3)"
 hp_emit() { [[ -n "${HARNESS_PROGRESS_FILE:-}" ]] && "$PY" "$SKILL/scripts/floor.py" emit "$@"; return 0; }
 hp_emit step name=test "repo=$(basename "$ROOT")"
 export HARNESS_STEP_SEEN=1 # floor.py then does not announce the step again
-# hp_count BLOCK: filter for a the runner output; counts one line per test into the side channel, text unchanged (card 771)
+# hp_count BLOCK: filter for a the runner output; counts one line per test into the side channel, text unchanged
 hp_count() {
   if [[ -n "${HARNESS_PROGRESS_FILE:-}" ]] && command -v node >/dev/null; then
     node "$(cd -P "$SKILL" && pwd -P)/../../hub/progress/progress-count.mjs" --phase "$1"

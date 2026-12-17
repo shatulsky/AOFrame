@@ -22,7 +22,7 @@
          every single frame, removed rather than kept "just in case". -->
 
     <!-- Video/Live Photo clip playback - ONE Media3 ExoPlayer on ONE
-         permanently attached SurfaceView (card 22 spike). It is the first
+         permanently attached SurfaceView. It is the first
          child, so it sits under photoBackdropView and photoView: those two
          are the cover. The surface itself is never hidden, never GONE or
          INVISIBLE, so it is never torn down (that was the black flash of
