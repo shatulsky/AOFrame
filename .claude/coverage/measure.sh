@@ -5,10 +5,13 @@
 # the project's own test script). The skill runs it and never regenerates it
 # unless asked (init.py --force).
 #
-# Usage: bash .claude/coverage/measure.sh [--staged] [--live] [BLOCK...]
+# Usage: bash .claude/coverage/measure.sh [--staged] [--live] [--verbose] [BLOCK...]
 #   BLOCK...  run only these blocks
 #   --staged  run only the blocks with a staged file (the pre-commit hook uses it)
 #   --live    also run the live blocks (real test targets; never by default)
+#   --verbose (or VERBOSE=1) print everything. By default the run is quiet: the whole output and the
+#             floor table go to <report>/last-run.txt; a pass prints one line, a failure prints the failed
+#             blocks and the last 40 lines of the block that stopped (floor.py brief).
 # Output: coverage-report/summary.txt (read this first), plus one HTML report
 # per block in coverage-report/<block>/. Exit 1 when a test fails or a block is
 # under its floor (FLOOR_LINES / FLOOR_BRANCHES below, or per block: the 4th
@@ -30,7 +33,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && { pwd -W 2>/dev/null || pwd
 OUT="$ROOT/coverage-report"
 FLOOR_LINES=85
 FLOOR_BRANCHES=75
-# Time budget per block, in seconds: over it, a full run FAILS and the
+# Time budget per block, in seconds (card 565): over it, a full run FAILS and the
 # pre-commit hook only warns. A block may have its own (6th and 7th argument of
 # `floor`: hook, full); write each one, with the reason, in notes.md.
 BUDGET_HOOK=60
@@ -43,9 +46,26 @@ BUDGET_FULL=300
 HOOK_OFF="app"
 SKILL="${IMPROVE_COVERAGE_HOME:-$HOME/.claude/skills/improve-coverage}"
 PY="$(command -v python || command -v python3)"
-LIVE=0; STAGED=0; ONLY=()
+# Side channel to the Harness app: a no-op without HARNESS_PROGRESS_FILE (floor.py finds hub/progress itself)
+hp_emit() { [[ -n "${HARNESS_PROGRESS_FILE:-}" ]] && "$PY" "$SKILL/scripts/floor.py" emit "$@"; return 0; }
+hp_emit step name=test "repo=$(basename "$ROOT")"
+export HARNESS_STEP_SEEN=1 # floor.py then does not announce the step again
+# hp_count BLOCK: filter for a the runner output; counts one line per test into the side channel, text unchanged (card 771)
+hp_count() {
+  if [[ -n "${HARNESS_PROGRESS_FILE:-}" ]] && command -v node >/dev/null; then
+    node "$(cd -P "$SKILL" && pwd -P)/../../hub/progress/progress-count.mjs" --phase "$1"
+  else cat; fi
+}
+# Runners print one line per test only when asked; only with the side channel set, so the plain output stays as it was.
+HP_V=""; HP_DOTNET_LOGGER=(); HP_MTP_OUTPUT=(); HP_PESTER=Normal; HP_GRADLE=()
+if [[ -n "${HARNESS_PROGRESS_FILE:-}" ]]; then
+  HP_V="-v"; HP_DOTNET_LOGGER=(--logger "console;verbosity=detailed"); HP_MTP_OUTPUT=(--output Detailed); HP_PESTER=Detailed
+  hp_init="$(cd -P "$SKILL" && pwd -P)/../../hub/progress/gradle-test-events.gradle"
+  [[ -f "$hp_init" ]] && HP_GRADLE=(--init-script "$hp_init")
+fi
+LIVE=0; STAGED=0; ONLY=(); VERBOSE="${VERBOSE:-}"
 for a in "$@"; do
-  case "$a" in --live) LIVE=1 ;; --staged) STAGED=1 ;; *) ONLY+=("$a") ;; esac
+  case "$a" in --live) LIVE=1 ;; --staged) STAGED=1 ;; --verbose) VERBOSE=1 ;; *) ONLY+=("$a") ;; esac
 done
 # --staged writes to its own folder, so a commit keeps the last full report.
 (( STAGED )) && OUT="$OUT/staged"
@@ -60,9 +80,16 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 : > "$SUMMARY"
 RESULTS="$OUT/floor.tsv"
+# Quiet by default: everything goes to the log file; the EXIT trap prints the short end (floor.py brief).
+LOGFILE="$OUT/last-run.txt"
+SKIP_NOTE=""
+if [[ -z "$VERBOSE" ]]; then
+  exec 3>&1 4>&2 >"$LOGFILE" 2>&1
+  trap 'rc=$?; exec 1>&3 2>&4; "$PY" "$SKILL/scripts/floor.py" brief "$RESULTS" "$LOGFILE" --rc "$rc" --note "$SKIP_NOTE" || true' EXIT
+fi
 
-# run NAME DIR...: run this block? (named on the command line, or with --staged:
-# a staged file is under one of its folders). Starts the block's clock.
+# run NAME PATH...: run this block? (named on the command line, or with --staged:
+# a staged file is one of its PATHs (a folder or a file) or under one). Starts the block's clock.
 BLOCK_START=$SECONDS
 run() {
   local name=$1 f d; shift
@@ -71,9 +98,9 @@ run() {
     echo "== $name: skipped in the hook (HOOK_OFF); a full run measures it" >&2
     return 1
   fi
-  if (( ! STAGED )); then BLOCK_START=$SECONDS; return 0; fi
+  if (( ! STAGED )); then BLOCK_START=$SECONDS; hp_emit block "name=$name" state=start "repo=$(basename "$ROOT")"; return 0; fi
   for f in "${STAGED_FILES[@]}"; do
-    for d in "$@"; do [[ "$d" == . || "$f" == "$d"/* ]] && { BLOCK_START=$SECONDS; return 0; }; done
+    for d in "$@"; do [[ "$d" == . || "$f" == "$d" || "$f" == "$d"/* ]] && { BLOCK_START=$SECONDS; hp_emit block "name=$name" state=start "repo=$(basename "$ROOT")"; return 0; }; done
   done
   return 1
 }
@@ -147,6 +174,7 @@ if run "frame-scripts" "scripts"; then
   { echo "## frame-scripts"; grep -E "^ℹ (tests|pass|fail)" "$OUT/frame-scripts.txt"; echo; } >> "$SUMMARY"
 fi
 
+
 echo
 echo "=== summary ($SUMMARY) ==="
 cat "$SUMMARY"
@@ -154,6 +182,7 @@ echo
 echo "=== floor (default: lines $FLOOR_LINES %, branches $FLOOR_BRANCHES %) ==="
 SKIPS="$ROOT/.claude/coverage/skips.log"
 if [[ -s "$SKIPS" ]]; then
+  SKIP_NOTE="$(wc -l < "$SKIPS" | tr -d ' ') commit(s) skipped the coverage hook (SKIP_COVERAGE=1), see .claude/coverage/skips.log"
   echo "Commits that skipped the coverage hook (SKIP_COVERAGE=1):"
   cat "$SKIPS"
 fi
@@ -161,4 +190,5 @@ fi
 if (( ${#ONLY[@]} == 0 && STAGED == 0 )) && [[ -s "$SKIPS" ]]; then
   rm -f "$SKIPS"
   echo "skips.log cleared: a full run passes the floor"
+  SKIP_NOTE="$SKIP_NOTE; skips.log cleared: a full run passes the floor"
 fi
