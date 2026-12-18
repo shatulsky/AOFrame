@@ -102,12 +102,12 @@ echo "Installing $APK..."
 adbx -s "$FRAME_ADDR" install -r "$(stage "$APK")"
 
 echo "Provisioning $SECRETS_FILE..."
-adbx -s "$FRAME_ADDR" push "$(stage "$SECRETS_FILE")" /data/local/tmp/immich-secrets.json >/dev/null
-APP_UID="$(adbx -s "$FRAME_ADDR" shell "su -c 'stat -c %U /data/data/$PACKAGE'" | tr -d '\r')"
 # The app's SELinux label, with its categories (c512,c768). The frame's toolbox
 # chcon has no --reference, so read the label from the app folder.
 APP_CTX="$(adbx -s "$FRAME_ADDR" shell "su -c 'ls -Zd /data/data/$PACKAGE'" | tr -d '\r' | awk '{print $1}')"
 case "$APP_CTX" in u:object_r:*) ;; *) echo "Cannot read the SELinux label of /data/data/$PACKAGE (got: $APP_CTX)" >&2; exit 1 ;; esac
+adbx -s "$FRAME_ADDR" push "$(stage "$SECRETS_FILE")" /data/local/tmp/immich-secrets.json >/dev/null
+APP_UID="$(adbx -s "$FRAME_ADDR" shell "su -c 'stat -c %U /data/data/$PACKAGE'" | tr -d '\r')"
 adbx -s "$FRAME_ADDR" shell "su -c '
 	mkdir -p /data/data/$PACKAGE/files &&
 	chown $APP_UID:$APP_UID /data/data/$PACKAGE/files &&
