@@ -1,0 +1,11 @@
+# gitleaks rules for AOFrame. The pre-commit hook scans staged changes with this file.
+title = "AOFrame"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "payment-card-number"
+description = "A 16-digit payment card number, plain or in groups of 4 (the default rules do not find one)"
+regex = '''(?:^|[^0-9A-Za-z._/-])((?:4\d{3}|5[1-5]\d{2}|2[2-7]\d{2}|6\d{3})(?:[ -]?\d{4}){3})\b'''
+secretGroup = 1
