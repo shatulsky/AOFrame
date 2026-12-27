@@ -132,7 +132,7 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
 
 `immich-live.test.js` finds a renamed API field, which the
 fakes of the other tests cannot. Run it after an Immich upgrade, on the Immich
-host (not in the container), in this folder. It needs `ffmpeg` and `node` there:
+host (not in the container), in this folder. It needs `ffmpeg`, `ffprobe` and `node` there:
 
 ```
 IMMICH_LIVE=1 node --test immich-live.test.js

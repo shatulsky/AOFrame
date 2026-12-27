@@ -328,7 +328,7 @@ test("a live photo still: the clip is found via Immich, normalized and re-paired
 	const { gate, libraryDir } = makeGate(t, { exec, fetch: f });
 	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
 	await gate.whenIdle();
-	assert.ok(exec.calls.every((c) => c[0] === "ffprobe" || c[0] === "nice"), "only ffprobe and ffmpeg run");
+	assert.ok(exec.calls.every((c) => c[0] === "ffprobe" || c[0] === "nice"), "only ffprobe, and ffmpeg under nice, run");
 	assert.equal(exec.calls.find((c) => c[0] === "ffprobe")[1].at(-1), `${libraryDir}/upload/x/clip.mov`);
 	assert.equal(f.calls.find((c) => c.method === "POST").init.body.get("filename"), "IMG_1.MOV");
 	assert.deepEqual(JSON.parse(f.calls.find((c) => c.method === "DELETE").init.body).ids, [ASSET]);
