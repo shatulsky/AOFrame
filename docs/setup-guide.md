@@ -144,7 +144,7 @@ If you just want local mode without Immich:
 in `immich-secrets.json` — `baseUrl`/`apiKey` aren't needed at all in
 this mode. Upload photos/videos via the reference server's dashboard (or
 its `/api/photos` API directly); the app polls that instead of Immich.
-Every uploaded video is automatically normalized to 8-bit SDR H.264 on
+Every uploaded video is automatically normalized to 8-bit H.264 on
 upload (some phone HDR/10-bit exports otherwise decode audio fine but
 never render a visible frame on this app's target hardware) — see
 [`reference-server-dev-walkthrough.md`](reference-server-dev-walkthrough.md)
