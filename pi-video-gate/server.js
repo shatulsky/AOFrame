@@ -68,7 +68,7 @@ const toneMapFilter = (transfer) => (HDR_TRANSFERS.includes(transfer)
 
 // createGate(config, deps): the whole service without listening or timers.
 // deps (all optional, production values by default) are the seams the tests use:
-//   execFile  child_process.execFile (ffprobe, ffmpeg, nice, docker)
+//   execFile  child_process.execFile (ffprobe, ffmpeg, nice)
 //   fetch     global fetch (Immich API, the frame's /status)
 //   stateDir  folder of tmp/, webcam-cache/, confirmed.json and the webcam state files
 //   now       clock in ms;  sleep  retry delay function
@@ -273,9 +273,8 @@ function createGate(config, deps = {}) {
 
 		// The plain-VIDEO case (the common one) already has everything from
 		// the webhook payload itself. A Live Photo's motion clip is a
-		// separate, otherwise-hidden asset the payload doesn't describe -
-		// that one case needs the Postgres path lookup as a fallback (the
-		// asset API doesn't expose originalPath either way).
+		// separate, otherwise-hidden asset the payload doesn't describe:
+		// that one case asks the asset API (the key needs asset.read).
 		let videoAssetId = asset.id;
 		let originalDataPath = asset.originalPath;
 		let originalFileName = asset.originalFileName;
@@ -284,8 +283,11 @@ function createGate(config, deps = {}) {
 
 		if (isLivePhotoStill) {
 			videoAssetId = asset.livePhotoVideoId;
+			// The webhook has no auth, and the id goes into a URL path and a file name.
+			if (!UUID_RE.test(videoAssetId)) throw new Error("invalid asset id");
 			const videoAsset = await immichGet(`/api/assets/${videoAssetId}`);
-			originalDataPath = await resolveOriginalDataPath(videoAssetId);
+			originalDataPath = videoAsset.originalPath;
+			if (!originalDataPath) throw new Error(`no originalPath found for ${videoAssetId}`);
 			originalFileName = videoAsset.originalFileName;
 			fileCreatedAt = videoAsset.fileCreatedAt;
 			fileModifiedAt = videoAsset.fileModifiedAt;
@@ -340,30 +342,6 @@ function createGate(config, deps = {}) {
 
 		await triggerVideoConversion();
 		console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-transcode triggered`);
-	}
-
-	// Resolves the real on-disk path for an asset's original upload,
-	// read-only, without an HTTP download - Postgres isn't reachable over a
-	// published port, so this shells out to `docker exec` instead; unlike
-	// `encoded-video/`, `upload/` files are stored under a
-	// separate random filename only recorded in this column. Only needed
-	// for the Live Photo fallback path - the common case gets this for
-	// free from the webhook payload itself.
-	function resolveOriginalDataPath(assetId) {
-		return new Promise((resolve, reject) => {
-			if (!UUID_RE.test(assetId)) return reject(new Error("invalid asset id"));
-			execFile(
-				"docker",
-				["exec", "immich_postgres", "psql", "-U", "postgres", "-d", "immich", "-t", "-c",
-					`SELECT "originalPath" FROM asset WHERE id = '${assetId}';`],
-				(error, stdout) => {
-					if (error) return reject(error);
-					const dataPath = stdout.trim();
-					if (!dataPath) return reject(new Error(`no originalPath found for ${assetId}`));
-					resolve(dataPath);
-				}
-			);
-		});
 	}
 
 	// `csv=p=0` leaves a trailing

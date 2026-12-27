@@ -1,5 +1,5 @@
 /* Test fixture for server.js: createGate() with a fake execFile (no ffmpeg,
- * ffprobe, nice or docker runs), a fake fetch (no Immich, no frame), a temp
+ * ffprobe or nice runs), a fake fetch (no Immich, no frame), a temp
  * state folder, a fake clock and no retry delay. Not deployed (deploy.sh
  * ships an explicit file list).
  */

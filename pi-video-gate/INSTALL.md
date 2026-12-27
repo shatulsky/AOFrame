@@ -36,7 +36,7 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
   container) - `which ffmpeg` to confirm.
 - `docker` CLI access for whichever user runs this, if deploying via Docker
   (see docker-compose.yml).
-- An Immich API key with admin scope (needed for `/api/system-config`-adjacent
+- An Immich API key with admin scope and `asset.read` (needed for `/api/system-config`-adjacent
   admin calls like the job trigger) - create one via Immich's web UI, **Account
   Settings -> API Keys -> New API Key**. Can reuse the same key already
   provisioned for the native app's `immich-secrets.json` if you'd rather not
@@ -130,16 +130,16 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
 
 ## Live check of the Immich contract
 
-`immich-live.test.js` finds a renamed API field or database column, which the
+`immich-live.test.js` finds a renamed API field, which the
 fakes of the other tests cannot. Run it after an Immich upgrade, on the Immich
-host (not in the container: it needs `ffmpeg` and `docker`), in this folder:
+host (not in the container), in this folder. It needs `ffmpeg` and `node` there:
 
 ```
 IMMICH_LIVE=1 node --test immich-live.test.js
 ```
 
 It uploads a small still and clip of its own, pairs them, and runs the gate on
-them as on a Live Photo: the column query, the normalization, the upload, the
+them as on a Live Photo: the path lookup, the normalization, the upload, the
 delete by id, the pairing and the video conversion job. Then it deletes by id
 the assets that it created. It takes about 40 s, mostly the two 15 s waits for
 the deployed gate (`IMMICH_LIVE_SETTLE_MS`). The test assets can show on the
