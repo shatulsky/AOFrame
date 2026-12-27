@@ -104,7 +104,7 @@ beat() { [[ -n "$BEAT" ]] && printf '%s %s\n%s\n' "$1" "$SECONDS.$RANDOM" "$OUT"
 # npm_deps: npm ci in the current folder when a package of package.json is missing (a new worktree)
 npm_deps() {
   node -e 'const p=require("./package.json"),fs=require("fs");process.exit(Object.keys({...p.dependencies,...p.devDependencies}).every(n=>fs.existsSync("node_modules/"+n))?0:1)' ||
-    npm ci --silent --no-audit --no-fund
+    npm ci --loglevel=error --no-audit --no-fund
 }
 BLOCK_START=$SECONDS
 run() {
@@ -138,7 +138,7 @@ slowest() { "$PY" "$SKILL/scripts/slowest.py" "$1" "$2" -n 3; }
 : "${JAVA_HOME:=C:/Program Files/Android/Android Studio/jbr}"
 export JAVA_HOME
 # Gradle also needs the Android SDK. A new checkout has no app/local.properties: use the default SDK folder.
-if [[ -z "${ANDROID_HOME:-}" ]] && ! grep -qs "^sdk\.dir" "$ROOT/app/local.properties"; then
+if [[ -z "${ANDROID_HOME:-}" && -z "${ANDROID_SDK_ROOT:-}" ]] && ! grep -qs "^sdk\.dir" "$ROOT/app/local.properties"; then
   for sdk in "${LOCALAPPDATA:+$LOCALAPPDATA/Android/Sdk}" "$HOME/Android/Sdk" "$HOME/Library/Android/sdk"; do
     if [[ -n "$sdk" && -d "$sdk" ]]; then export ANDROID_HOME="$sdk"; break; fi
   done
