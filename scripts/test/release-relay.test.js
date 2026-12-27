@@ -30,6 +30,7 @@ echo "adb\${VIA_RELAY:+ (relay)} $*" >> "$SB/calls"
 reach() { [ -n "\${VIA_RELAY:-}" ] && [ "$(cat "$SB/relay")" = up ] || { [ -z "\${VIA_RELAY:-}" ] && [ "$(cat "$SB/direct")" = up ]; }; }
 case "$*" in
 	*get-state*) reach && echo device || { echo "error: device not found" >&2; exit 1; } ;;
+	*"ls -Zd"*) echo "u:object_r:app_data_file:s0:c512,c768 /data/data/dev.aoframe" ;;
 	*"stat -c"*) echo u0_a41 ;;
 esac
 exit 0
