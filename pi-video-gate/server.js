@@ -63,7 +63,7 @@ function isCompleteMp4(file, size) {
 // from 0.4 rolls off the highlights, so a lit object keeps its detail.
 const HDR_TRANSFERS = ["smpte2084", "arib-std-b67"];
 const toneMapFilter = (transfer) => (HDR_TRANSFERS.includes(transfer)
-	? `,zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:p=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.4:desat=0,zscale=t=bt709:m=bt709:r=tv`
+	? `,zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:p=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.4:peak=5:desat=0,zscale=t=bt709:m=bt709:r=tv`
 	: "");
 
 // createGate(config, deps): the whole service without listening or timers.
