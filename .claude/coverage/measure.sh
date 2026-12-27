@@ -46,6 +46,15 @@ BUDGET_FULL=300
 HOOK_OFF="app"
 SKILL="${IMPROVE_COVERAGE_HOME:-$HOME/.claude/skills/improve-coverage}"
 PY="$(command -v python || command -v python3)"
+# Time limit per block: the script starts itself again under limit.py, which stops a run whose block does
+# not end within MEASURE_LIMIT seconds (default 900) and reports it as FAILED.
+if [[ -z "${MEASURE_BEAT:-}" ]]; then
+  if [[ -f "$SKILL/scripts/limit.py" ]]; then
+    exec "$PY" "$SKILL/scripts/limit.py" "$BASH" "${BASH_SOURCE[0]}" "$@"
+  fi
+  echo "measure.sh: no limit.py in the coverage tool: the blocks run with no time limit" >&2
+fi
+BEAT="${MEASURE_BEAT:-}"; unset MEASURE_BEAT  # a measure.sh that a test starts gets its own limit
 # Side channel to the Harness app: a no-op without HARNESS_PROGRESS_FILE (floor.py finds hub/progress itself)
 hp_emit() { [[ -n "${HARNESS_PROGRESS_FILE:-}" ]] && "$PY" "$SKILL/scripts/floor.py" emit "$@"; return 0; }
 hp_emit step name=test "repo=$(basename "$ROOT")"
@@ -90,6 +99,13 @@ fi
 
 # run NAME PATH...: run this block? (named on the command line, or with --staged:
 # a staged file is one of its PATHs (a folder or a file) or under one). Starts the block's clock.
+# beat NAME: restarts the time limit for this block
+beat() { [[ -n "$BEAT" ]] && printf '%s %s\n%s\n' "$1" "$SECONDS.$RANDOM" "$OUT" > "$BEAT"; return 0; }
+# npm_deps: npm ci in the current folder when a package of package.json is missing (a new worktree)
+npm_deps() {
+  node -e 'const p=require("./package.json"),fs=require("fs");process.exit(Object.keys({...p.dependencies,...p.devDependencies}).every(n=>fs.existsSync("node_modules/"+n))?0:1)' ||
+    npm ci --silent --no-audit --no-fund
+}
 BLOCK_START=$SECONDS
 run() {
   local name=$1 f d; shift
@@ -98,9 +114,9 @@ run() {
     echo "== $name: skipped in the hook (HOOK_OFF); a full run measures it" >&2
     return 1
   fi
-  if (( ! STAGED )); then BLOCK_START=$SECONDS; hp_emit block "name=$name" state=start "repo=$(basename "$ROOT")"; return 0; fi
+  if (( ! STAGED )); then beat "$name"; BLOCK_START=$SECONDS; hp_emit block "name=$name" state=start "repo=$(basename "$ROOT")"; return 0; fi
   for f in "${STAGED_FILES[@]}"; do
-    for d in "$@"; do [[ "$d" == . || "$f" == "$d" || "$f" == "$d"/* ]] && { BLOCK_START=$SECONDS; hp_emit block "name=$name" state=start "repo=$(basename "$ROOT")"; return 0; }; done
+    for d in "$@"; do [[ "$d" == . || "$f" == "$d" || "$f" == "$d"/* ]] && { beat "$name"; BLOCK_START=$SECONDS; hp_emit block "name=$name" state=start "repo=$(basename "$ROOT")"; return 0; }; done
   done
   return 1
 }
@@ -121,6 +137,12 @@ slowest() { "$PY" "$SKILL/scripts/slowest.py" "$1" "$2" -n 3; }
 # Android needs a JDK: Android Studio's bundled JBR, unless JAVA_HOME is set.
 : "${JAVA_HOME:=C:/Program Files/Android/Android Studio/jbr}"
 export JAVA_HOME
+# Gradle also needs the Android SDK. A new checkout has no app/local.properties: use the default SDK folder.
+if [[ -z "${ANDROID_HOME:-}" ]] && ! grep -qs "^sdk\.dir" "$ROOT/app/local.properties"; then
+  for sdk in "${LOCALAPPDATA:+$LOCALAPPDATA/Android/Sdk}" "$HOME/Android/Sdk" "$HOME/Library/Android/sdk"; do
+    if [[ -n "$sdk" && -d "$sdk" ]]; then export ANDROID_HOME="$sdk"; break; fi
+  done
+fi
 
 # --- app-unit: Gradle JVM unit layer, hook only ---
 # The hook cannot start the emulator in time, so it runs only the plain-JVM
@@ -150,6 +172,7 @@ C8_EXCLUDES=(--exclude 'test/**' --exclude '**/*.test.js' --exclude 'gate-fixtur
 if run "pi-video-gate" "pi-video-gate"; then
   echo "== pi-video-gate (Node)"
   ( cd "pi-video-gate"
+    npm_deps
     npx --yes c8 --all "${C8_EXCLUDES[@]}" --reporter=text --reporter=html --reporter=json-summary --reports-dir="$OUT/pi-video-gate" node --test ) | tee "$OUT/pi-video-gate.txt"
   { echo "## pi-video-gate"; grep -E "^(Statements|Branches|Functions|Lines|All files|-+\||File )" "$OUT/pi-video-gate.txt" || tail -20 "$OUT/pi-video-gate.txt"; echo; } >> "$SUMMARY"
   floor "pi-video-gate" istanbul "$OUT/pi-video-gate/coverage-summary.json"
@@ -159,6 +182,7 @@ fi
 if run "server" "server"; then
   echo "== server (Node)"
   ( cd "server"
+    npm_deps
     npx --yes c8 --all "${C8_EXCLUDES[@]}" --reporter=text --reporter=html --reporter=json-summary --reports-dir="$OUT/server" node --test ) | tee "$OUT/server.txt"
   { echo "## server"; grep -E "^(Statements|Branches|Functions|Lines|All files|-+\||File )" "$OUT/server.txt" || tail -20 "$OUT/server.txt"; echo; } >> "$SUMMARY"
   floor "server" istanbul "$OUT/server/coverage-summary.json"

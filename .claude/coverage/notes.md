@@ -6,6 +6,10 @@ The project part of the maintainer's `/improve-coverage` tool: this repo's test 
 
 `bash .claude/coverage/measure.sh [BLOCK...]`, then read `coverage-report/summary.txt` and the floor table at the end.
 
+A fresh checkout needs no manual step: the Node blocks run `npm ci` when a package is missing, and `measure.sh` sets `ANDROID_HOME` to the default SDK folder when it is not set and `app/local.properties` has no `sdk.dir`.
+
+A block that does not end within 900 s (`MEASURE_LIMIT` in seconds changes it) is stopped with every process it started, and the run ends with `FAILED: <block> did not end ...` (`limit.py` of the coverage tool).
+
 Floor: 85 % lines, 75 % branches for every block with a coverage tool. No block has its own floor.
 
 Time budget per block: hook 60 s, full run 300 s (the defaults). No block has its own budget.
