@@ -34,7 +34,13 @@ test("an uploaded 10-bit 60 fps video becomes 8-bit H.264 at 30 fps with its aud
 });
 
 // A 4:4:4 source can have an odd size, which the 4:2:0 output cannot hold.
-test("an uploaded video of an odd size is rounded down to an even size", { skip }, async (t) => {
+test("an uploaded video of an odd size is rounded up to an even size", { skip }, async (t) => {
 	const [video] = await transcoded(t, { size: "97x65", pixFmt: "yuv444p10le" });
-	assert.deepEqual([video.width, video.height, video.pix_fmt], [96, 64, "yuv420p"]);
+	assert.deepEqual([video.width, video.height, video.pix_fmt], [98, 66, "yuv420p"]);
+});
+
+// Rounding down would give 0, which the scale filter reads as "keep the size".
+test("an uploaded video 1 pixel wide is widened to 2", { skip }, async (t) => {
+	const [video] = await transcoded(t, { size: "1x64", pixFmt: "yuv444p" });
+	assert.deepEqual([video.width, video.height, video.pix_fmt], [2, 64, "yuv420p"]);
 });

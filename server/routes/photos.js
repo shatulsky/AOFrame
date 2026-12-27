@@ -27,13 +27,13 @@ const { execFile } = require("child_process");
 // hardware decoder, but produces zero visible video frames on either -
 // confirmed live, not a theoretical concern. -pix_fmt yuv420p is what makes
 // the output 8-bit: without it libx264 keeps the depth of the source. The
-// scale filter rounds an odd width or height down, which 4:2:0 cannot hold.
+// scale filter rounds an odd width or height up, which 4:2:0 cannot hold.
 // HDR colours are not tonemapped.
 function transcodeVideo(inputPath, outputPath) {
 	return new Promise((resolve, reject) => {
 		execFile(
 			"ffmpeg",
-			["-y", "-i", inputPath, "-r", "30", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
+			["-y", "-i", inputPath, "-r", "30", "-vf", "scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
 			(error) => (error ? reject(error) : resolve())
 		);
 	});

@@ -393,7 +393,7 @@ function createGate(config, deps = {}) {
 			execFile(
 				"nice",
 				["-n", FFMPEG_NICE_LEVEL, "ffmpeg", "-y", "-i", inputPath, "-threads", FFMPEG_MAX_THREADS,
-					"-r", "30", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
+					"-r", "30", "-vf", "scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
 				(error) => (error ? reject(error) : resolve())
 			);
 		});
