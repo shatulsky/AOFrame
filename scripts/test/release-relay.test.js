@@ -31,6 +31,7 @@ reach() { [ -n "\${VIA_RELAY:-}" ] && [ "$(cat "$SB/relay")" = up ] || { [ -z "\
 case "$*" in
 	*get-state*) reach && echo device || { echo "error: device not found" >&2; exit 1; } ;;
 	*"stat -c"*) echo u0_a41 ;;
+	*"ls -Zd"*) echo "u:object_r:app_data_file:s0:c512,c768 /data/data/dev.aoframe" ;;
 esac
 exit 0
 `;
@@ -72,6 +73,7 @@ test("the frame answers from this PC: plain adb, no ssh or scp", opts, () => {
 	assert.equal(r.status, 0, r.stderr);
 	assert.doesNotMatch(r.calls, /^(ssh|scp) /m);
 	assert.match(r.calls, /^adb -s 192\.168\.1\.50:5555 install -r app\/build\/outputs\/apk\/release\/app-release\.apk$/m);
+	assert.match(r.calls, /chcon u:object_r:app_data_file:s0:c512,c768 \/data\/data\/dev\.aoframe\/files /);
 	assert.match(r.calls, /^adb -s 192\.168\.1\.50:5555 shell am start -n dev\.aoframe\/\.MainActivity$/m);
 });
 
