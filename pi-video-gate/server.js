@@ -58,6 +58,14 @@ function isCompleteMp4(file, size) {
 	}
 }
 
+// The frame shows PQ and HLG (HDR) video dull and dark, so it is brought to
+// BT.709. 203 nits is the reference white of HDR video (ITU-R BT.2408); mobius
+// keeps the colours up to near white and rolls off the highlights above it.
+const HDR_TRANSFERS = ["smpte2084", "arib-std-b67"];
+const toneMapFilter = (transfer) => (HDR_TRANSFERS.includes(transfer)
+	? `zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.9:peak=5:desat=0,zscale=t=bt709:m=bt709:r=tv,`
+	: "");
+
 // createGate(config, deps): the whole service without listening or timers.
 // deps (all optional, production values by default) are the seams the tests use:
 //   execFile  child_process.execFile (ffprobe, ffmpeg, nice, docker)
@@ -286,6 +294,15 @@ function createGate(config, deps = {}) {
 		const hostPath = originalDataPath.replace(/^\/data\//, `${LIBRARY_DIR}/`);
 		const fps = await probeFps(hostPath);
 		if (fps <= MAX_ACCEPTABLE_FPS) {
+			// The frame shows no picture for a 10-bit original. Immich transcodes
+			// every video whose pixel format does not end in "420p" (to 8-bit,
+			// and it tonemaps HDR by default), so only /video's encoded-video
+			// branch serves such a video.
+			const pixFmt = await probePixelFormat(hostPath);
+			if (!pixFmt.endsWith("420p")) {
+				console.log(`[process] ${videoAssetId} is ${pixFmt} - not serving the original, waiting for Immich's transcode`);
+				return;
+			}
 			console.log(`[process] ${videoAssetId} already ${fps.toFixed(2)}fps - no normalization needed`);
 			recordConfirmedSafe(videoAssetId, hostPath);
 			return;
@@ -374,6 +391,22 @@ function createGate(config, deps = {}) {
 		});
 	}
 
+	// The same trailing comma can follow here: take the leading name only.
+	function probePixelFormat(filePath) {
+		return new Promise((resolve, reject) => {
+			execFile(
+				"ffprobe",
+				["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", filePath],
+				(error, stdout) => {
+					if (error) return reject(error);
+					const match = stdout.trim().match(/^[a-z0-9]+/);
+					if (!match) return reject(new Error(`unexpected ffprobe output: ${JSON.stringify(stdout)}`));
+					resolve(match[0]);
+				}
+			);
+		});
+	}
+
 	// An unthrottled ffmpeg encode on a small single-board computer can
 	// starve Immich's own API long enough to time out the frame's sync (a
 	// SocketTimeoutException on port 2283, nothing to do with the gate) -
@@ -390,12 +423,24 @@ function createGate(config, deps = {}) {
 	const FFMPEG_NICE_LEVEL = "15";
 	const FFMPEG_MAX_THREADS = "3";
 
-	function runFfmpeg(inputPath, outputPath) {
+	// An unreadable tag counts as SDR: the encode itself reports a broken file.
+	function probeColorTransfer(filePath) {
+		return new Promise((resolve) => {
+			execFile(
+				"ffprobe",
+				["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", filePath],
+				(error, stdout) => resolve(error ? "" : String(stdout).trim().replace(/,+$/, ""))
+			);
+		});
+	}
+
+	async function runFfmpeg(inputPath, outputPath) {
+		const toneMap = toneMapFilter(await probeColorTransfer(inputPath));
 		return new Promise((resolve, reject) => {
 			execFile(
 				"nice",
 				["-n", FFMPEG_NICE_LEVEL, "ffmpeg", "-y", "-i", inputPath, "-threads", FFMPEG_MAX_THREADS,
-					"-r", "30", "-vf", "scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
+					"-r", "30", "-vf", `${toneMap}scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2`, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
 				(error) => (error ? reject(error) : resolve())
 			);
 		});

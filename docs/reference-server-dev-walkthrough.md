@@ -88,8 +88,8 @@ exports (H.264 High 10 or HEVC Main10, BT.2020/HLG color) decode their
 audio track fine but never produce a visible video frame on this app's
 target hardware - reproduced identically on both the emulator's software
 decoder and the frame's Rockchip hardware decoder. A video that ffmpeg
-can't process at all is rejected with `400` rather than stored broken. HDR
-colours are not tonemapped, so an HDR clip can look flat.
+can't process at all is rejected with `400` rather than stored broken. An HDR clip (PQ or HLG)
+is tonemapped to BT.709, because the frame shows it dull and dark otherwise.
 
 ## Security posture — call this out explicitly if you extend it
 

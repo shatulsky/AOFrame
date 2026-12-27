@@ -11,7 +11,10 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
 2. **fps normalization** - a second Immich `AssetCreate` webhook (separate from
    the frame's existing one) triggers this service to check any new video's
    frame rate and re-encode to 30fps if needed, outside Immich entirely (Immich
-   itself has no fps-cap option at any settings level).
+   itself has no fps-cap option at any settings level). The re-encode tonemaps
+   an HDR (PQ or HLG) source to BT.709 (needs an ffmpeg with `zscale`). A video of 30fps or less
+   that is not 8-bit 4:2:0 (10-bit, HDR) is left to Immich's own transcode: the
+   gate does not serve its original, and gives 404 until the transcode exists.
 3. **Webcam clip capture** (`GET /webcam/clips`, `GET /webcam/clip/:id`) - grabs a
    fresh ~30s clip from each configured live webcam every 30 minutes (skipping
    the whole cycle while the frame is in its night-mode sleep window, if

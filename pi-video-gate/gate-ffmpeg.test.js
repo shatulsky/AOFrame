@@ -25,6 +25,20 @@ function ffmpeg(args) {
 	childProcess.execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
 }
 
+// A flat 75 % grey clip encoded as HDR, with white at 203 nits as phones do.
+function makeHdrGrey(file, transfer) {
+	childProcess.execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xbfbfbf:s=96x64:r=60:d=1",
+		"-vf", `format=gbrpf32le,setparams=color_primaries=bt709:color_trc=bt709:colorspace=gbr,zscale=t=linear,zscale=p=bt2020:t=${transfer}:m=bt2020nc:r=tv:npl=203,format=yuv420p10le`,
+		"-c:v", "libx264", file]);
+}
+
+// The transfer tag of a clip and the luma of its first pixel.
+function greyOf(file) {
+	const probe = childProcess.execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", file]);
+	const luma = childProcess.execFileSync("ffmpeg", ["-v", "error", "-i", file, "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"])[0];
+	return { transfer: String(probe).trim().replace(/,$/, ""), luma };
+}
+
 // A testsrc clip; the file extension picks the container.
 function makeClip(file, { fps = 30, seconds = 1, audio = false, codec = "libx264", extra = [] } = {}) {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -91,11 +105,38 @@ test("a 10-bit upload of an odd size is replaced by an 8-bit 4:2:0 copy", { skip
 	assert.equal(uploadedStreams(run).video.pix_fmt, "yuv420p");
 });
 
+// Without tonemapping the frame shows HDR dull and dark.
+for (const transfer of ["arib-std-b67", "smpte2084"]) {
+	test(`a 60 fps HDR upload (${transfer}) is replaced by a tonemapped BT.709 copy`, { skip }, async (t) => {
+		const lines = quiet(t);
+		const { fetch, uploads } = immich();
+		const g = makeGate(t, { exec: realExec, fetch });
+		const source = path.join(g.libraryDir, "upload", "clip.mp4");
+		fs.mkdirSync(path.dirname(source), { recursive: true });
+		makeHdrGrey(source, transfer);
+		g.gate.enqueue({ id: ASSET, type: "VIDEO", originalPath: "/data/upload/clip.mp4" });
+		await g.gate.whenIdle();
+		assert.deepEqual(lines.error, []);
+		const file = path.join(g.root, "uploaded.mp4");
+		fs.writeFileSync(file, uploads[0]);
+		const grey = greyOf(file);
+		assert.equal(grey.transfer, "bt709");
+		assert.ok(Math.abs(grey.luma - 180) <= 6, `luma ${grey.luma}`);
+	});
+}
+
 test("an NTSC 29.97 fps upload is probed as such and left alone", { skip }, async (t) => {
 	const { g, lines, uploads } = await processClip(t, { fps: "30000/1001" });
 	assert.ok(lines.log.some((line) => line.includes("already 29.97fps")), "probed fps");
 	assert.equal(uploads.length, 0);
 	assert.ok(fs.existsSync(path.join(g.stateDir, "confirmed.json")));
+});
+
+test("a 10-bit 30 fps upload is left to Immich's transcode, not served raw", { skip }, async (t) => {
+	const { g, lines, uploads } = await processClip(t, { extra: ["-pix_fmt", "yuv420p10le"] });
+	assert.ok(lines.log.some((line) => line.includes("is yuv420p10le")), lines.log.join("\n"));
+	assert.equal(uploads.length, 0);
+	assert.equal(fs.existsSync(path.join(g.stateDir, "confirmed.json")), false);
 });
 
 // faststart puts the index first, so a cut file still has "moov" and only the

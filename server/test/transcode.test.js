@@ -33,6 +33,35 @@ test("an uploaded 10-bit 60 fps video becomes 8-bit H.264 at 30 fps with its aud
 	assert.equal(audio.codec_name, "aac");
 });
 
+// A flat 75 % grey clip encoded as HDR, with white at 203 nits as phones do.
+function makeHdrGrey(file, transfer) {
+	execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xbfbfbf:s=96x64:r=60:d=1",
+		"-vf", `format=gbrpf32le,setparams=color_primaries=bt709:color_trc=bt709:colorspace=gbr,zscale=t=linear,zscale=p=bt2020:t=${transfer}:m=bt2020nc:r=tv:npl=203,format=yuv420p10le`,
+		"-c:v", "libx264", file]);
+}
+
+// The transfer tag of a clip and the luma of its first pixel.
+function greyOf(file) {
+	const probe = execFileSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", file]);
+	const luma = execFileSync("ffmpeg", ["-v", "error", "-i", file, "-frames:v", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "-"])[0];
+	return { transfer: String(probe).trim().replace(/,$/, ""), luma };
+}
+
+// Without tonemapping the frame shows HDR dull and dark.
+for (const transfer of ["arib-std-b67", "smpte2084"]) {
+	test(`an uploaded HDR video (${transfer}) is tonemapped to BT.709`, { skip }, async (t) => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "transcode-"));
+		t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+		const input = path.join(dir, "in.mp4");
+		const output = path.join(dir, "out.mp4");
+		makeHdrGrey(input, transfer);
+		await transcodeVideo(input, output);
+		const grey = greyOf(output);
+		assert.equal(grey.transfer, "bt709");
+		assert.ok(Math.abs(grey.luma - 180) <= 6, `luma ${grey.luma}`);
+	});
+}
+
 // A 4:4:4 source can have an odd size, which the 4:2:0 output cannot hold.
 test("an uploaded video of an odd size is rounded up to an even size", { skip }, async (t) => {
 	const [video] = await transcoded(t, { size: "97x65", pixFmt: "yuv444p10le" });
