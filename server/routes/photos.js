@@ -18,6 +18,25 @@ const crypto = require("crypto");
 const multer = require("multer");
 const { execFile } = require("child_process");
 
+// The frame shows PQ and HLG (HDR) video dull and dark, so it is brought to
+// BT.709. 203 nits is the reference white of HDR video (ITU-R BT.2408); mobius
+// keeps the colours up to near white and rolls off the highlights above it.
+const HDR_TRANSFERS = ["smpte2084", "arib-std-b67"];
+const toneMapFilter = (transfer) => (HDR_TRANSFERS.includes(transfer)
+	? `zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.9:peak=5:desat=0,zscale=t=bt709:m=bt709:r=tv,`
+	: "");
+
+// An unreadable tag counts as SDR: the encode itself reports a broken file.
+function probeColorTransfer(filePath) {
+	return new Promise((resolve) => {
+		execFile(
+			"ffprobe",
+			["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", filePath],
+			(error, stdout) => resolve(error ? "" : String(stdout).trim().replace(/,+$/, ""))
+		);
+	});
+}
+
 // Every uploaded video gets forced through this, unconditionally - unlike
 // pi-video-gate's Immich-side normalization (fps only, since Immich's own
 // uploads are rarely more exotic than that), this server has no idea what
@@ -28,12 +47,12 @@ const { execFile } = require("child_process");
 // confirmed live, not a theoretical concern. -pix_fmt yuv420p is what makes
 // the output 8-bit: without it libx264 keeps the depth of the source. The
 // scale filter rounds an odd width or height up, which 4:2:0 cannot hold.
-// HDR colours are not tonemapped.
-function transcodeVideo(inputPath, outputPath) {
+async function transcodeVideo(inputPath, outputPath) {
+	const toneMap = toneMapFilter(await probeColorTransfer(inputPath));
 	return new Promise((resolve, reject) => {
 		execFile(
 			"ffmpeg",
-			["-y", "-i", inputPath, "-r", "30", "-vf", "scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
+			["-y", "-i", inputPath, "-r", "30", "-vf", `${toneMap}scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2`, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
 			(error) => (error ? reject(error) : resolve())
 		);
 	});
