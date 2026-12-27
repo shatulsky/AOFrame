@@ -202,8 +202,8 @@ test("watchdog: screen asleep, 2 failed checks make a dark wake that ends asleep
 	const calls = f.calls();
 	assert.deepEqual(calls.filter((c) => c.startsWith("input")), ["input keyevent KEYCODE_WAKEUP", "input keyevent KEYCODE_SLEEP"]);
 	assert.ok(calls.includes("settings put system screen_brightness 1"));
-	assert.equal(calls.at(-2), "settings put system screen_brightness 80");
-	assert.equal(calls.at(-1), "sleep 270", "cool-down after a dark wake");
+	assert.equal(calls.at(-1), "settings put system screen_brightness 80");
+	assert.ok(!calls.includes("sleep 270"), "no cool-down after a wake that got the gateway back");
 	assert.equal(f.read("backlight").trim(), "0", "backlight forced off during the wake");
 	assert.equal(f.read("wake").trim(), "Asleep");
 	assert.equal(f.read("brightness.saved"), null);
@@ -215,8 +215,17 @@ test("watchdog: a dark wake that finds no gateway still goes back to sleep", opt
 	t.after(f.done);
 	await watchdog(f, checks(2));
 	assert.match(f.log().join("\n"), /dark wake: gateway still unreachable after 30s/);
+	assert.equal(f.calls().at(-1), "sleep 270", "cool-down after a wake that did not help");
 	assert.equal(f.read("wake").trim(), "Asleep");
 	assert.equal(f.read("brightness").trim(), "80");
+});
+
+test("watchdog: a drop right after a wake that helped is handled again after 2 checks", opts, async (t) => {
+	const f = frame({ gw: "down", wake: "Asleep" });
+	t.after(f.done);
+	await watchdog(f, `${checks(2)}; echo down > "$SB/gw"; ${checks(2)}`, { env: { GW_ON_WAKE: "up" } });
+	assert.equal(f.calls().filter((c) => c === "input keyevent KEYCODE_WAKEUP").length, 2);
+	assert.ok(!f.calls().includes("sleep 270"));
 });
 
 test("watchdog: if someone put the screen to sleep during the dark wake, no second sleep key is sent", opts, async (t) => {
