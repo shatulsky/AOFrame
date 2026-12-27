@@ -34,7 +34,7 @@ Facts that make it work:
 - `frame-scripts`: all tests run in parallel (`describe` with `concurrency: true`, async spawn): each has its own temp folder. Serial they took 33 s, because bash starts slowly on Windows; parallel about 10 s.
 - `app` is in `HOOK_OFF`: it needs the emulator, and the hook would start one on every commit.
 
-Measured times: full run about 45 s with the emulator running (app 39 s, Node blocks 1 to 3 s each, frame-scripts 10 s); hook run about 18 s with every block staged.
+Measured times: full run about 45 s with the emulator running (app 39 s, server about 1 s, pi-video-gate about 15 s, frame-scripts 10 s); hook run about 18 s with every block staged.
 
 ## Never run
 
