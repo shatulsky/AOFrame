@@ -7,7 +7,8 @@ const fs = require("fs");
 const path = require("path");
 const { ASSET, STILL, NEW_ASSET, fakeExec, fakeFetch, makeGate, listen, quiet } = require("./gate-fixture");
 
-const fps = (value) => ({ ffprobe: () => ({ stdout: value }) });
+// The frame rate and the pixel format are two separate ffprobe runs.
+const fps = (value, pixFmt = "yuv420p\n") => ({ ffprobe: (args) => ({ stdout: args.includes("stream=pix_fmt") ? pixFmt : value }) });
 
 function encodedFile(libraryDir, id) {
 	const p = path.join(libraryDir, "encoded-video", "lib-1", id.slice(0, 2), id.slice(2, 4), `${id}.mp4`);
@@ -177,13 +178,28 @@ test("webhook: an image without a live photo clip is ignored, with no error", as
 	assert.deepEqual(log.error, []);
 });
 
-test("a 30 fps (or 29.97) video is only probed and recorded as confirmed safe", async (t) => {
+// The frame shows no picture for a 10-bit original. Immich transcodes every
+// video whose pixel format does not end in "420p", so the gate waits for that.
+test("a 30 fps video that is not 8-bit 4:2:0 is not offered as a raw original", async (t) => {
+	const log = quiet(t);
+	for (const [pixFmt, confirmed] of [["yuv420p10le\n", false], ["yuv444p,\n", false], ["yuvj420p\n", true]]) {
+		log.log.length = 0;
+		const { gate, stateDir } = makeGate(t, { exec: fakeExec(fps("30/1", pixFmt)) });
+		gate.enqueue(videoEvent().data.asset);
+		await gate.whenIdle();
+		assert.equal(fs.existsSync(path.join(stateDir, "confirmed.json")), confirmed, pixFmt);
+		assert.equal(log.log.some((line) => line.includes("waiting for Immich's transcode")), !confirmed, pixFmt);
+		assert.deepEqual(log.error, [], pixFmt);
+	}
+});
+
+test("a 30 fps (or 29.97) 8-bit video is only probed and recorded as confirmed safe", async (t) => {
 	quiet(t);
 	for (const [out, label] of [["30/1\n", "30"], ["30000/1001,\n", "29.97 with csv comma"], ["25\n", "bare number"]]) {
 		const { gate, exec, fetch: f, stateDir, libraryDir } = makeGate(t, { exec: fakeExec(fps(out)) });
 		gate.enqueue(videoEvent().data.asset);
 		await gate.whenIdle();
-		assert.deepEqual(exec.calls.map((c) => c[0]), ["ffprobe"], label);
+		assert.deepEqual(exec.calls.map((c) => c[0]), ["ffprobe", "ffprobe"], label);
 		assert.equal(exec.calls[0][1].at(-1), `${libraryDir}/upload/a/clip.mov`, label);
 		assert.equal(f.calls.length, 0, label);
 		const confirmed = JSON.parse(fs.readFileSync(path.join(stateDir, "confirmed.json"), "utf8"));
@@ -277,11 +293,11 @@ test("a duplicate webhook for a queued asset is ignored; after it finished, a ne
 	gate.enqueue(asset);
 	gate.enqueue(asset);
 	await gate.whenIdle();
-	assert.equal(exec.calls.length, 1);
+	assert.equal(exec.calls.length, 2);
 	assert.match(log.log.join("\n"), /already queued\/in-flight/);
 	gate.enqueue(asset);
 	await gate.whenIdle();
-	assert.equal(exec.calls.length, 2);
+	assert.equal(exec.calls.length, 4);
 });
 
 test("assets are processed one at a time, in order", async (t) => {
@@ -291,8 +307,9 @@ test("assets are processed one at a time, in order", async (t) => {
 	const order = [];
 	const exec = fakeExec();
 	const slowProbe = (cmd, args, cb) => {
-		running++; most = Math.max(most, running); order.push(args.at(-1));
-		setTimeout(() => { running--; cb(null, "30", ""); }, 5);
+		const format = args.includes("stream=pix_fmt");
+		running++; most = Math.max(most, running); if (!format) order.push(args.at(-1));
+		setTimeout(() => { running--; cb(null, format ? "yuv420p" : "30", ""); }, 5);
 	};
 	const { gate } = makeGate(t, { exec: { fn: slowProbe, calls: exec.calls } });
 	for (const id of ["1", "2", "3"]) gate.enqueue({ id: `${ASSET.slice(0, -1)}${id}`, type: "VIDEO", originalPath: `/data/${id}` });

@@ -284,6 +284,15 @@ function createGate(config, deps = {}) {
 		const hostPath = originalDataPath.replace(/^\/data\//, `${LIBRARY_DIR}/`);
 		const fps = await probeFps(hostPath);
 		if (fps <= MAX_ACCEPTABLE_FPS) {
+			// The frame shows no picture for a 10-bit original. Immich transcodes
+			// every video whose pixel format does not end in "420p" (to 8-bit,
+			// and it tonemaps HDR by default), so only /video's encoded-video
+			// branch serves such a video.
+			const pixFmt = await probePixelFormat(hostPath);
+			if (!pixFmt.endsWith("420p")) {
+				console.log(`[process] ${videoAssetId} is ${pixFmt} - not serving the original, waiting for Immich's transcode`);
+				return;
+			}
 			console.log(`[process] ${videoAssetId} already ${fps.toFixed(2)}fps - no normalization needed`);
 			recordConfirmedSafe(videoAssetId, hostPath);
 			return;
@@ -367,6 +376,22 @@ function createGate(config, deps = {}) {
 					const num = Number(match[1]);
 					const den = match[2] ? Number(match[2]) : 1;
 					resolve(num / den);
+				}
+			);
+		});
+	}
+
+	// The same trailing comma can follow here: take the leading name only.
+	function probePixelFormat(filePath) {
+		return new Promise((resolve, reject) => {
+			execFile(
+				"ffprobe",
+				["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt", "-of", "csv=p=0", filePath],
+				(error, stdout) => {
+					if (error) return reject(error);
+					const match = stdout.trim().match(/^[a-z0-9]+/);
+					if (!match) return reject(new Error(`unexpected ffprobe output: ${JSON.stringify(stdout)}`));
+					resolve(match[0]);
 				}
 			);
 		});

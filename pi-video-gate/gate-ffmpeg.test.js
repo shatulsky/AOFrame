@@ -98,6 +98,13 @@ test("an NTSC 29.97 fps upload is probed as such and left alone", { skip }, asyn
 	assert.ok(fs.existsSync(path.join(g.stateDir, "confirmed.json")));
 });
 
+test("a 10-bit 30 fps upload is left to Immich's transcode, not served raw", { skip }, async (t) => {
+	const { g, lines, uploads } = await processClip(t, { extra: ["-pix_fmt", "yuv420p10le"] });
+	assert.ok(lines.log.some((line) => line.includes("is yuv420p10le")), lines.log.join("\n"));
+	assert.equal(uploads.length, 0);
+	assert.equal(fs.existsSync(path.join(g.stateDir, "confirmed.json")), false);
+});
+
 // faststart puts the index first, so a cut file still has "moov" and only the
 // box sizes show that the media is short.
 for (const [layout, extra] of [["index at the end", []], ["index first", ["-movflags", "+faststart"]]]) {
