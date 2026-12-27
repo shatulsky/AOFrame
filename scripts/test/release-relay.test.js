@@ -32,7 +32,6 @@ case "$*" in
 	*get-state*) reach && echo device || { echo "error: device not found" >&2; exit 1; } ;;
 	*"ls -Zd"*) echo "u:object_r:app_data_file:s0:c512,c768 /data/data/dev.aoframe" ;;
 	*"stat -c"*) echo u0_a41 ;;
-	*"ls -Zd"*) echo "u:object_r:app_data_file:s0:c512,c768 /data/data/dev.aoframe" ;;
 esac
 exit 0
 `;
