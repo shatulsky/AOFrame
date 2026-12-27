@@ -61,7 +61,7 @@ The script:
    3. Writes `0` to the backlight each time Android turns it on.
    4. Waits up to 30 seconds for the gateway.
    5. Puts the screen back to sleep, then restores `screen_brightness`.
-8. Waits 270 seconds after a dark wake, then tries again if the frame is still offline. If the wake itself ended in a lockout, it does not wait: the next check clears the lockout.
+8. After a dark wake that got no gateway, waits 270 seconds, then tries again. After a wake that got the gateway back, it does not wait: the link can drop again within seconds. If the wake itself ended in a lockout, it does not wait: the next check clears the lockout.
 
 The script skips the dark wake from 3 minutes before until 2 minutes after the night-mode wake time. It reads that time from `/data/data/dev.aoframe/files/night-mode.json`. Without this, the app's own wake could fire during a dark wake, and the script would put the screen back to sleep for the whole day.
 

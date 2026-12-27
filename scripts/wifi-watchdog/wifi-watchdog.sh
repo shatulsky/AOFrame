@@ -20,7 +20,7 @@
 GATEWAY=192.168.1.1               # CHANGE: your router IP (the frame should use a static IP or a reservation)
 CHECK_INTERVAL=30                # s between gateway pings
 FAILS_BEFORE_ACTION=2            # 2 x 30 s = about 60 s offline
-COOLDOWN=270                     # s to wait after a dark wake (retry about every 5 min)
+COOLDOWN=270                     # s to wait after a dark wake that failed (retry about every 5 min)
 WAKE_TIMEOUT=30                  # s to wait for Wi-Fi during a dark wake
 # The file paths can be set from the environment so a test can use temp files;
 # the init service sets none of them.
@@ -78,6 +78,7 @@ restore_brightness() {
 # its next scan, which can take longer than the wake (seen on the reference
 # frame: a clear, then two 30 s wakes without a link, back after 8 minutes).
 dark_wake() {
+    wake_ok=0
     timeout=$WAKE_TIMEOUT
     [ "$1" = restart ] && timeout=$LOCKOUT_WAKE_TIMEOUT
     settings get system screen_brightness > $STATE
@@ -97,6 +98,7 @@ dark_wake() {
         fi
         if { [ "$1" != restart ] || [ $i -lt 2 ] || [ $i -ge 5 ]; } && gateway_ok; then
             log "dark wake: gateway reachable after ${i}s"
+            wake_ok=1
             break
         fi
         sleep 1
@@ -263,6 +265,9 @@ check_once() {
         return
     fi
     dark_wake
+    # The cool-down is for a long outage only. After a wake that got the gateway
+    # back, the next drop can come within seconds: handle it like the first one.
+    [ $wake_ok = 1 ] && return
     # A lockout that started during the wake is cleared at the next check,
     # not after the cool-down.
     lockout_clearable || sleep $COOLDOWN
