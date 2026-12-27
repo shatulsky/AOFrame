@@ -20,10 +20,10 @@ const { execFile } = require("child_process");
 
 // The frame shows PQ and HLG (HDR) video dull and dark, so it is brought to
 // BT.709. 203 nits is the reference white of HDR video (ITU-R BT.2408); mobius
-// keeps the colours up to near white and rolls off the highlights above it.
+// from 0.4 rolls off the highlights, so a lit object keeps its detail.
 const HDR_TRANSFERS = ["smpte2084", "arib-std-b67"];
 const toneMapFilter = (transfer) => (HDR_TRANSFERS.includes(transfer)
-	? `,zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:p=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.9:peak=5:desat=0,zscale=t=bt709:m=bt709:r=tv`
+	? `,zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:p=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.4:desat=0,zscale=t=bt709:m=bt709:r=tv`
 	: "");
 
 // An unreadable tag counts as SDR: the encode itself reports a broken file.
