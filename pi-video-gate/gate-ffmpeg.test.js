@@ -1,0 +1,145 @@
+/* server.js against the real ffmpeg and ffprobe, on small generated clips.
+ * Immich and the frame stay fake (see gate-fixture.js). The whole file skips
+ * only when ffmpeg is not installed; a missing ffprobe fails it.
+ */
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const childProcess = require("child_process");
+const fs = require("fs");
+const http = require("http");
+const os = require("os");
+const path = require("path");
+const { ASSET, NEW_ASSET, fakeFetch, makeGate, listen, quiet } = require("./gate-fixture");
+
+const missing = (cmd) => childProcess.spawnSync(cmd, ["-version"]).error?.code === "ENOENT";
+const skip = missing("ffmpeg") && "ffmpeg is not installed";
+
+// server.js starts the encode under nice. Windows has no nice: run ffmpeg directly there.
+const hasNice = !missing("nice");
+const realExec = {
+	fn: (cmd, args, ...rest) => (cmd === "nice" && !hasNice
+		? childProcess.execFile(args[2], args.slice(3), ...rest)
+		: childProcess.execFile(cmd, args, ...rest)),
+};
+
+function ffmpeg(args) {
+	childProcess.execFileSync("ffmpeg", ["-v", "error", "-y", ...args]);
+}
+
+// A testsrc clip; the file extension picks the container.
+function makeClip(file, { fps = 30, seconds = 1, audio = false, codec = "libx264", extra = [] } = {}) {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	ffmpeg([
+		"-f", "lavfi", "-i", `testsrc=size=96x64:rate=${fps}:duration=${seconds}`,
+		...(audio ? ["-f", "lavfi", "-i", `sine=duration=${seconds}`, "-c:a", "aac"] : []),
+		"-c:v", codec, "-pix_fmt", "yuv420p", ...extra, file,
+	]);
+}
+
+// The streams of a file as ffprobe reports them, keyed by "video" / "audio".
+function streams(file) {
+	const out = childProcess.execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,avg_frame_rate", "-of", "json", file]);
+	return Object.fromEntries(JSON.parse(out).streams.map((s) => [s.codec_type, s]));
+}
+
+// An Immich that keeps the bytes of the uploaded replacement.
+function immich() {
+	const uploads = [];
+	const fetch = fakeFetch({
+		"POST /api/assets": async (init) => {
+			uploads.push(Buffer.from(await init.body.get("assetData").arrayBuffer()));
+			return { body: { id: NEW_ASSET } };
+		},
+		"DELETE /api/assets": () => ({}),
+		"PUT /api/jobs/videoConversion": () => ({}),
+	});
+	return { fetch, uploads };
+}
+
+async function processClip(t, clipOptions) {
+	const lines = quiet(t);
+	const { fetch, uploads } = immich();
+	const g = makeGate(t, { exec: realExec, fetch });
+	const source = path.join(g.libraryDir, "upload", "clip.mp4");
+	makeClip(source, clipOptions);
+	g.gate.enqueue({ id: ASSET, type: "VIDEO", originalPath: "/data/upload/clip.mp4" });
+	await g.gate.whenIdle();
+	assert.deepEqual(lines.error, []);
+	return { g, lines, uploads };
+}
+
+test("a 60 fps upload is replaced by a 30 fps H.264 copy that keeps its audio", { skip }, async (t) => {
+	const { g, lines, uploads } = await processClip(t, { fps: 60, audio: true });
+	assert.ok(lines.log.some((line) => line.includes("is 60.00fps - normalizing")), "probed fps");
+	assert.equal(uploads.length, 1);
+	const uploaded = path.join(g.root, "uploaded.mp4");
+	fs.writeFileSync(uploaded, uploads[0]);
+	const { video, audio } = streams(uploaded);
+	assert.equal(video.avg_frame_rate, "30/1");
+	assert.equal(video.codec_name, "h264");
+	assert.equal(audio.codec_name, "aac");
+});
+
+test("an NTSC 29.97 fps upload is probed as such and left alone", { skip }, async (t) => {
+	const { g, lines, uploads } = await processClip(t, { fps: "30000/1001" });
+	assert.ok(lines.log.some((line) => line.includes("already 29.97fps")), "probed fps");
+	assert.equal(uploads.length, 0);
+	assert.ok(fs.existsSync(path.join(g.stateDir, "confirmed.json")));
+});
+
+// faststart puts the index first, so a cut file still has "moov" and only the
+// box sizes show that the media is short.
+for (const [layout, extra] of [["index at the end", []], ["index first", ["-movflags", "+faststart"]]]) {
+	test(`the gate serves a whole transcode and refuses a truncated one (${layout})`, { skip }, async (t) => {
+		quiet(t);
+		const g = makeGate(t, { exec: realExec, now: Date.now() + 60_000 });
+		const file = path.join(g.libraryDir, "encoded-video", "lib-1", ASSET.slice(0, 2), ASSET.slice(2, 4), `${ASSET}.mp4`);
+		makeClip(file, { extra });
+		const url = `${await listen(t, g.gate.app)}/video/${ASSET}`;
+		const whole = fs.readFileSync(file);
+		const served = await fetch(url);
+		assert.equal(served.status, 200);
+		assert.deepEqual(Buffer.from(await served.arrayBuffer()), whole);
+		fs.truncateSync(file, whole.length - 100);
+		assert.equal((await fetch(url)).status, 404);
+	});
+}
+
+// A camera stream on a loopback server: the capture's reconnect options only
+// exist for a network input. MPEG-4 video, so a re-encode to H.264 would show.
+async function camera(t, dir) {
+	const source = path.join(dir, "camera.ts");
+	const film = (fps) => makeClip(source, { fps, seconds: 32, audio: true, codec: "mpeg4" });
+	film(10);
+	const url = await listen(t, (req, res) => res.end(fs.readFileSync(source)));
+	return { url: `${url}/camera.ts`, film };
+}
+
+test("two captures of the same footage give identical bytes, so the second counts as frozen", { skip }, async (t) => {
+	const lines = quiet(t);
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "camera-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const cam = await camera(t, dir);
+	const g = makeGate(t, { exec: realExec, config: { webcams: [{ id: "harbor", streamUrl: cam.url, label: "Harbor" }] } });
+	const url = await listen(t, g.gate.app);
+	const status = async () => (await (await fetch(`${url}/webcam/status`)).json()).cameras[0];
+	const clip = path.join(g.stateDir, "webcam-cache", "harbor.mp4");
+
+	await g.gate.captureWebcamCycle();
+	const first = await status();
+	assert.ok(first.available, lines.warn.join("\n"));
+	assert.ok(Math.abs(first.durationSec - 30) < 1, `30 s of the 32 s stream, got ${first.durationSec}`);
+	const { video, audio } = streams(clip);
+	assert.equal(video.codec_name, "mpeg4", "stream copy");
+	assert.equal(audio, undefined, "no sound");
+
+	g.clock.ms += 60_000;
+	await g.gate.captureWebcamCycle();
+	assert.ok(lines.warn.some((line) => line.includes("looks frozen")), lines.warn.join("\n"));
+	assert.equal((await status()).lastSuccessAt, first.lastSuccessAt);
+
+	cam.film(12);
+	g.clock.ms += 60_000;
+	await g.gate.captureWebcamCycle();
+	assert.equal((await status()).lastSuccessAt, g.clock.ms);
+});
