@@ -144,6 +144,7 @@ frame until its next sync. The job takes only the videos with no transcoded
 file (the gate itself forces all of them). The check does not cover the webhook
 payload.
 
+## Revert / uninstall
 
 ```
 docker compose down

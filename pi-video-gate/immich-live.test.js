@@ -45,7 +45,9 @@ test("the gate replaces a Live Photo clip in a real Immich", { skip, timeout: 18
 	// True when Immich no longer has the asset. A forced delete ends in a job.
 	const isGone = async (id) => {
 		for (const end = Date.now() + 30_000; ; await new Promise((resolve) => setTimeout(resolve, 500))) {
-			if (!(await api("GET", `/api/assets/${id}`)).ok) return true;
+			// Immich answers 400 for an id that it does not have. Another
+			// error says nothing about the asset.
+			if ([400, 404].includes((await api("GET", `/api/assets/${id}`)).status)) return true;
 			if (Date.now() > end) return false;
 		}
 	};

@@ -65,7 +65,8 @@ class LiveSandbox(base: Context) : ContextWrapper(base) {
         root.mkdirs()
     }
 
-    private fun ownName(name: String) = "live-test-$name".also { databases.add(it) }
+    // The first use of a name removes what an interrupted run left.
+    private fun ownName(name: String) = "live-test-$name".also { if (databases.add(it)) super.deleteDatabase(it) }
 
     override fun getFilesDir(): File = root
 
