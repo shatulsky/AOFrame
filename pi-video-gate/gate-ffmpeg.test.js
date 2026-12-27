@@ -195,3 +195,14 @@ test("two captures of the same footage give identical bytes, so the second count
 	await g.gate.captureWebcamCycle();
 	assert.equal((await status()).lastSuccessAt, g.clock.ms);
 });
+
+// The tonemap filter refuses an odd 4:2:0 size and unnamed primaries.
+const HDR_ODD = "scale=97:65,format=yuv420p10le,setparams=color_primaries=unknown:color_trc=arib-std-b67:colorspace=bt2020nc";
+
+test("a 60 fps HDR upload of an odd size with untagged primaries is tonemapped", { skip }, async (t) => {
+	const run = await processClip(t, { fps: 60, codec: "libvpx-vp9", extra: ["-vf", HDR_ODD, "-pix_fmt", "yuv420p10le"] });
+	assert.equal(run.uploads.length, 1);
+	const file = path.join(run.g.root, "uploaded.mp4");
+	fs.writeFileSync(file, run.uploads[0]);
+	assert.equal(greyOf(file).transfer, "bt709");
+});

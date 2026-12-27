@@ -63,7 +63,7 @@ function isCompleteMp4(file, size) {
 // keeps the colours up to near white and rolls off the highlights above it.
 const HDR_TRANSFERS = ["smpte2084", "arib-std-b67"];
 const toneMapFilter = (transfer) => (HDR_TRANSFERS.includes(transfer)
-	? `zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.9:peak=5:desat=0,zscale=t=bt709:m=bt709:r=tv,`
+	? `,zscale=tin=${transfer}:min=bt2020nc:pin=bt2020:p=bt2020:t=linear:npl=203,format=gbrpf32le,zscale=p=bt709,tonemap=mobius:param=0.9:peak=5:desat=0,zscale=t=bt709:m=bt709:r=tv`
 	: "");
 
 // createGate(config, deps): the whole service without listening or timers.
@@ -440,7 +440,7 @@ function createGate(config, deps = {}) {
 			execFile(
 				"nice",
 				["-n", FFMPEG_NICE_LEVEL, "ffmpeg", "-y", "-i", inputPath, "-threads", FFMPEG_MAX_THREADS,
-					"-r", "30", "-vf", `${toneMap}scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2`, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
+					"-r", "30", "-vf", `scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2${toneMap}`, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
 				(error) => (error ? reject(error) : resolve())
 			);
 		});

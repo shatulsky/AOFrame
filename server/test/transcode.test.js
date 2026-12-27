@@ -73,3 +73,17 @@ test("an uploaded video 1 pixel wide is widened to 2", { skip }, async (t) => {
 	const [video] = await transcoded(t, { size: "1x64", pixFmt: "yuv444p" });
 	assert.deepEqual([video.width, video.height, video.pix_fmt], [2, 64, "yuv420p"]);
 });
+
+// The tonemap filter refuses an odd 4:2:0 size and unnamed primaries.
+const HDR_ODD = "scale=97:65,format=yuv420p10le,setparams=color_primaries=unknown:color_trc=arib-std-b67:colorspace=bt2020nc";
+
+test("an HDR video of an odd size with untagged primaries is tonemapped", { skip }, async (t) => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "transcode-"));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	// H.264 cannot hold an odd 4:2:0 size; FFV1 can.
+	const input = path.join(dir, "in.mkv");
+	const output = path.join(dir, "out.mp4");
+	execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=96x64:rate=60:duration=1", "-vf", HDR_ODD, "-c:v", "ffv1", input]);
+	await transcodeVideo(input, output);
+	assert.equal(greyOf(output).transfer, "bt709");
+});
