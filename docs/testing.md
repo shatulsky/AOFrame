@@ -32,8 +32,28 @@ The script starts the emulator headless when none is attached, disconnects netwo
 
 - A check that logic can answer goes to the unit layer. Do not add an E2E test for a rule that a unit test can see: with the widget rule broken, no E2E test fails by design, and the unit test does.
 - A new E2E test must fail when the feature breaks. Break the feature on purpose once and see the test fail.
-- No test uses the real Immich, Open-Meteo or a real camera. A live check is `@Ignore`d and run by hand.
+- No test uses the real Immich, Open-Meteo or a real camera in a normal run. A live check is opt-in: see "Live checks".
 - Do not write dates in code comments or docs of this public repo.
+
+## Live checks
+
+Run them after an Immich upgrade: they find a renamed field or column. Without their switch they skip (the Gradle run passes, but its XML report lists such a skip as a failure).
+
+**App** (`AssetRepositoryLiveTest`, `AssetCacheSyncLiveTest`), on the emulator. `immich-secrets.json` needs `baseUrl` and `apiKey` of an Immich that has at least one photo. For an Immich on the PC, `baseUrl` uses the emulator's alias of its host (see "Set up Android Emulator networking"), not `localhost`.
+
+```
+adb push immich-secrets.json /data/local/tmp/immich-secrets.json
+cd app && ./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.liveImmich=true \
+  -Pandroid.testInstrumentationRunnerArguments.notPackage=dev.aoframe.e2e
+adb shell rm /data/local/tmp/immich-secrets.json
+```
+
+This runs the integration layer with the live tests on.
+
+The live tests keep their files and database apart from the app's own (`LiveImmich.kt`), so they leave the asset cache alone. Gradle still removes the app after a run, with all its data: use the emulator only.
+
+**Video gate** (`pi-video-gate/immich-live.test.js`), on the Immich host: see `pi-video-gate/INSTALL.md`.
 
 ## Coverage
 
@@ -45,7 +65,7 @@ The maintainer's coverage tool runs every part with one script, `.claude/coverag
 
 | Part | Tests | Run | What the fakes replace |
 |---|---|---|---|
-| `pi-video-gate/` | `gate-*.test.js`, `redact.test.js`, `frozen-stream.test.js` | `cd pi-video-gate && node --test` | `createGate(config, deps)` takes a fake `execFile` (ffmpeg, ffprobe, nice, docker), a fake `fetch` (Immich, the frame), a temp state folder and a fake clock. See `gate-fixture.js`. `gate-ffmpeg.test.js` passes the real `execFile` instead: see below. |
+| `pi-video-gate/` | `gate-*.test.js`, `immich-live.test.js` (opt-in), `redact.test.js`, `frozen-stream.test.js` | `cd pi-video-gate && node --test` | `createGate(config, deps)` takes a fake `execFile` (ffmpeg, ffprobe, nice, docker), a fake `fetch` (Immich, the frame), a temp state folder and a fake clock. See `gate-fixture.js`. `gate-ffmpeg.test.js` passes the real `execFile` instead: see below. |
 | `server/` | `test/*.test.js` | `cd server && node --test` | `createApp(config, deps)` runs in-process against a fake frame control server, a temp photo folder and a fake `transcode`. `test/transcode.test.js` runs the real `transcodeVideo`: see below. |
 | `app/release.sh` (adb relay) | `scripts/test/release-relay.test.js` | `cd scripts && node --test test/` | The script runs in a temp copy with a fake `gradlew.bat` and APK; `adb`, `ssh` and `scp` are stub programs on PATH, and the stub `ssh` runs the remote command locally. Covers: direct adb, the switch to `ADB_SSH_HOST` when the frame does not answer, no relay set, and a relay that cannot reach the frame either. |
 | `scripts/` (frame shell scripts) | `test/frame-scripts.test.js` | `cd scripts && node --test test/` | The scripts run under bash; `ping`, `dumpsys`, `settings`, `input`, `svc`, `su`, `sleep` and `date` are shell functions on a temp folder. `wifi-watchdog.sh` is sourced with `WATCHDOG_SOURCE_ONLY=1` and the test calls `check_once`. Bash is not the frame's mksh: the scripts use only POSIX sh plus `$(( 10#.. ))`, which both have. |

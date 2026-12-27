@@ -64,6 +64,7 @@ function isCompleteMp4(file, size) {
 //   fetch     global fetch (Immich API, the frame's /status)
 //   stateDir  folder of tmp/, webcam-cache/, confirmed.json and the webcam state files
 //   now       clock in ms;  sleep  retry delay function
+//   maxAcceptableFps  a video above this frame rate is replaced
 // Returns { app, captureWebcamCycle, enqueue, whenIdle, whenWebcamIdle, WEBCAM_CAPTURE_INTERVAL_MS }.
 function createGate(config, deps = {}) {
 	const execFile = deps.execFile || childProcess.execFile;
@@ -81,7 +82,8 @@ function createGate(config, deps = {}) {
 	const RETRY_DELAY_MS = 8_000;
 	// 29.97 (NTSC) rounds to this - anything genuinely above 30 needs
 	// normalizing, anything at/under passes through untouched.
-	const MAX_ACCEPTABLE_FPS = 30.5;
+	// The live check lowers it (immich-live.test.js).
+	const MAX_ACCEPTABLE_FPS = deps.maxAcceptableFps ?? 30.5;
 
 	const TMP_DIR = path.join(STATE_DIR, "tmp");
 	fs.mkdirSync(TMP_DIR, { recursive: true });

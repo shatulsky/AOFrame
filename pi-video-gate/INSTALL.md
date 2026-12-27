@@ -125,7 +125,25 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
   clip, and a forced `POST /webcam/refresh` returns `{"status":"disabled"}`
   without any new `[webcam]` log lines - re-enable the same way afterward.
 
-## Revert / uninstall
+## Live check of the Immich contract
+
+`immich-live.test.js` finds a renamed API field or database column, which the
+fakes of the other tests cannot. Run it after an Immich upgrade, on the Immich
+host (not in the container: it needs `ffmpeg` and `docker`), in this folder:
+
+```
+IMMICH_LIVE=1 node --test immich-live.test.js
+```
+
+It uploads a small still and clip of its own, pairs them, and runs the gate on
+them as on a Live Photo: the column query, the normalization, the upload, the
+delete by id, the pairing and the video conversion job. Then it deletes by id
+the assets that it created. It takes about 40 s, mostly the two 15 s waits for
+the deployed gate (`IMMICH_LIVE_SETTLE_MS`). The test assets can show on the
+frame until its next sync. The job takes only the videos with no transcoded
+file (the gate itself forces all of them). The check does not cover the webhook
+payload.
+
 
 ```
 docker compose down

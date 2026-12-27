@@ -39,7 +39,7 @@ Measured times: full run about 45 s with the emulator running (app 39 s, server 
 ## Never run
 
 - Never run the instrumented tests (integration, E2E) on the real frame: their setup deletes the app's stored settings and the app binds port 8099. `run-all-tests.sh` disconnects network ADB first; keep it that way.
-- No test calls the real Immich, Open-Meteo, a real camera stream, docker or a frame's control server. Only `gate-ffmpeg.test.js` and `server/test/transcode.test.js` run ffmpeg and ffprobe, on generated clips and a loopback stream. The live tests in `androidTest` (`*LiveTest`) are `@Ignore`d and run by hand only.
+- No test calls the real Immich, Open-Meteo, a real camera stream, docker or a frame's control server. Only `gate-ffmpeg.test.js` and `server/test/transcode.test.js` run ffmpeg and ffprobe, on generated clips and a loopback stream. The live tests in `androidTest` (`*LiveTest`) and `pi-video-gate/immich-live.test.js` are opt-in (`liveImmich=true`, `IMMICH_LIVE=1`) and run by hand only: see `docs/testing.md`.
 - The frame scripts are never run on a device by the tests: every device command is a shell function stub.
 
 ## Test patterns
