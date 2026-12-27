@@ -39,7 +39,7 @@ Measured times: full run about 45 s with the emulator running (app 39 s, Node bl
 ## Never run
 
 - Never run the instrumented tests (integration, E2E) on the real frame: their setup deletes the app's stored settings and the app binds port 8099. `run-all-tests.sh` disconnects network ADB first; keep it that way.
-- No test calls the real Immich, Open-Meteo, a real camera stream, ffmpeg, ffprobe, docker or a frame's control server. The live tests in `androidTest` (`*LiveTest`) are `@Ignore`d and run by hand only.
+- No test calls the real Immich, Open-Meteo, a real camera stream, docker or a frame's control server. Only `gate-ffmpeg.test.js` and `server/test/transcode.test.js` run ffmpeg and ffprobe, on generated clips and a loopback stream. The live tests in `androidTest` (`*LiveTest`) are `@Ignore`d and run by hand only.
 - The frame scripts are never run on a device by the tests: every device command is a shell function stub.
 
 ## Test patterns
@@ -57,7 +57,7 @@ Left on purpose, in ROI order:
 - `MainActivity`: the wake refresh and webcam-sync paths after a screen wake, sustained-performance mode. The photo-source choice (`syncAssets()`: webcam-only, local, Immich, missing config, retries) now lives in `PhotoSourceSync` with `PhotoSourceSyncTest`.
 - `SlideshowRenderer`: the blur cache read-back. The clip-after-clip path on the single player and the rule "a superseded photo render never reaches the view" have `SlideshowRendererPlaybackTest` (real renderer, real files). The `generation != renderGeneration` line itself stays uncovered: `showCurrent()` cancels the old render job first, so the guard is defense in depth that a test cannot reach (switched off by hand, the test still passes). The first-frame cover hide needs a rendered surface, which the headless emulator does not give a detached `PlayerView`.
 - `BootReceiver` (13 lines): it runs `su` and starts the activity on boot. Only a real boot shows it; not worth an emulator test.
-- `server.js` and `pi-video-gate/server.js` start-up blocks (`require.main`) and the real ffmpeg/ffprobe/docker calls: glue, not tested.
+- `server.js` and `pi-video-gate/server.js` start-up blocks (`require.main`) and the real docker call: glue, not tested.
 
 ## Edge cases to try here
 

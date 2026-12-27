@@ -45,12 +45,14 @@ The maintainer's coverage tool runs every part with one script, `.claude/coverag
 
 | Part | Tests | Run | What the fakes replace |
 |---|---|---|---|
-| `pi-video-gate/` | `gate-*.test.js`, `redact.test.js`, `frozen-stream.test.js` | `cd pi-video-gate && node --test` | `createGate(config, deps)` takes a fake `execFile` (ffmpeg, ffprobe, nice, docker), a fake `fetch` (Immich, the frame), a temp state folder and a fake clock. See `gate-fixture.js`. |
-| `server/` | `test/*.test.js` | `cd server && node --test` | `createApp(config, deps)` runs in-process against a fake frame control server, a temp photo folder and a fake `transcode` (no ffmpeg). |
+| `pi-video-gate/` | `gate-*.test.js`, `redact.test.js`, `frozen-stream.test.js` | `cd pi-video-gate && node --test` | `createGate(config, deps)` takes a fake `execFile` (ffmpeg, ffprobe, nice, docker), a fake `fetch` (Immich, the frame), a temp state folder and a fake clock. See `gate-fixture.js`. `gate-ffmpeg.test.js` passes the real `execFile` instead: see below. |
+| `server/` | `test/*.test.js` | `cd server && node --test` | `createApp(config, deps)` runs in-process against a fake frame control server, a temp photo folder and a fake `transcode`. `test/transcode.test.js` runs the real `transcodeVideo`: see below. |
 | `app/release.sh` (adb relay) | `scripts/test/release-relay.test.js` | `cd scripts && node --test test/` | The script runs in a temp copy with a fake `gradlew.bat` and APK; `adb`, `ssh` and `scp` are stub programs on PATH, and the stub `ssh` runs the remote command locally. Covers: direct adb, the switch to `ADB_SSH_HOST` when the frame does not answer, no relay set, and a relay that cannot reach the frame either. |
 | `scripts/` (frame shell scripts) | `test/frame-scripts.test.js` | `cd scripts && node --test test/` | The scripts run under bash; `ping`, `dumpsys`, `settings`, `input`, `svc`, `su`, `sleep` and `date` are shell functions on a temp folder. `wifi-watchdog.sh` is sourced with `WATCHDOG_SOURCE_ONLY=1` and the test calls `check_once`. Bash is not the frame's mksh: the scripts use only POSIX sh plus `$(( 10#.. ))`, which both have. |
 
-None of these tests runs ffmpeg, docker or a real camera, or touches Immich or a frame.
+None of these tests runs docker or a real camera, or touches Immich or a frame.
+
+Two files run the real ffmpeg and ffprobe on small `testsrc` clips, so that a wrong argument or a wrong parse fails: `pi-video-gate/gate-ffmpeg.test.js` (fps probe, normalization to 30 fps, the check for a complete MP4, webcam capture from a loopback stream, the frozen-stream check) and `server/test/transcode.test.js` (the upload transcode). They skip only when ffmpeg is not installed. On a system without `nice`, such as Windows, the gate test runs ffmpeg without it.
 
 ## Time and parallelism
 
