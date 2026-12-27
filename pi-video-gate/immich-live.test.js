@@ -1,10 +1,10 @@
 /* Opt-in live check of the Immich contract: server.js against a real Immich,
- * its Postgres database and its library. It finds a renamed API field or
- * database column after an Immich upgrade, which the fakes cannot.
+ * and its library. It finds a renamed API field after an Immich upgrade, which
+ * the fakes cannot.
  *
  *   IMMICH_LIVE=1 node --test immich-live.test.js
  *
- * Run it on the Immich host (needs ffmpeg, ffprobe and docker there). It reads
+ * Run it on the Immich host (needs ffmpeg and ffprobe there). It reads
  * config.json, or the file that IMMICH_LIVE_CONFIG names. Without IMMICH_LIVE=1
  * it skips.
  *
@@ -78,9 +78,7 @@ test("the gate replaces a Live Photo clip in a real Immich", { skip, timeout: 18
 		}
 		return response;
 	};
-	const queries = [];
 	const execFile = (cmd, args, ...rest) => {
-		if (cmd === "docker") queries.push(args.at(-1));
 		// Windows has no nice: run ffmpeg directly there.
 		if (cmd === "nice" && process.platform === "win32") return childProcess.execFile(args[2], args.slice(3), ...rest);
 		return childProcess.execFile(cmd, args, ...rest);
@@ -126,7 +124,6 @@ test("the gate replaces a Live Photo clip in a real Immich", { skip, timeout: 18
 	await gate.whenIdle();
 
 	assert.deepEqual(errors, [], "the gate failed");
-	assert.match(queries[0] ?? "", /SELECT "originalPath"/, "the column query did not run");
 	assert.equal(created.length, 3, "the gate did not upload a replacement");
 	const newClipId = created[2];
 	const newClip = await getAsset(newClipId);

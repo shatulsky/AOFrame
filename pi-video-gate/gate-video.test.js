@@ -318,18 +318,17 @@ test("assets are processed one at a time, in order", async (t) => {
 	assert.deepEqual(order.map((p) => p.slice(-1)), ["1", "2", "3"]);
 });
 
-test("a live photo still: the clip is found via Immich and Postgres, normalized and re-paired", async (t) => {
+test("a live photo still: the clip is found via Immich, normalized and re-paired", async (t) => {
 	quiet(t);
-	const exec = fakeExec({ ...fps("60"), docker: () => ({ stdout: "  /data/upload/x/clip.mov\n" }) });
+	const exec = fakeExec(fps("60"));
 	const f = immichOk({
-		[`GET /api/assets/${ASSET}`]: () => ({ body: { originalFileName: "IMG_1.MOV", fileCreatedAt: "c2", fileModifiedAt: "m2" } }),
+		[`GET /api/assets/${ASSET}`]: () => ({ body: { originalPath: "/data/upload/x/clip.mov", originalFileName: "IMG_1.MOV", fileCreatedAt: "c2", fileModifiedAt: "m2" } }),
 		[`PATCH /api/assets/${STILL}`]: () => ({ body: {} }),
 	});
 	const { gate, libraryDir } = makeGate(t, { exec, fetch: f });
 	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
 	await gate.whenIdle();
-	const sql = exec.calls.find((c) => c[0] === "docker")[1].at(-1);
-	assert.equal(sql, `SELECT "originalPath" FROM asset WHERE id = '${ASSET}';`);
+	assert.ok(exec.calls.every((c) => c[0] === "ffprobe" || c[0] === "nice"), "only ffprobe and ffmpeg run");
 	assert.equal(exec.calls.find((c) => c[0] === "ffprobe")[1].at(-1), `${libraryDir}/upload/x/clip.mov`);
 	assert.equal(f.calls.find((c) => c.method === "POST").init.body.get("filename"), "IMG_1.MOV");
 	assert.deepEqual(JSON.parse(f.calls.find((c) => c.method === "DELETE").init.body).ids, [ASSET]);
@@ -337,27 +336,25 @@ test("a live photo still: the clip is found via Immich and Postgres, normalized 
 	assert.deepEqual(JSON.parse(patch.init.body), { livePhotoVideoId: NEW_ASSET });
 });
 
-test("a live photo clip id that is not a UUID never reaches the SQL command", async (t) => {
+test("a live photo clip id that is not a UUID never reaches Immich", async (t) => {
 	const log = quiet(t);
-	const exec = fakeExec();
-	const f = fakeFetch({ "GET /api/assets/x';DROP--": () => ({ body: {} }) });
-	const { gate } = makeGate(t, { exec, fetch: f });
-	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: "x';DROP--" });
+	const f = fakeFetch();
+	const { gate } = makeGate(t, { fetch: f });
+	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: "../x" });
 	await gate.whenIdle();
-	assert.equal(exec.calls.filter((c) => c[0] === "docker").length, 0);
+	assert.equal(f.calls.length, 0);
 	assert.match(log.error.join("\n"), /invalid asset id/);
 });
 
-test("a live photo with no row in Postgres, or a failed lookup, is retried and logged", async (t) => {
-	for (const [docker, why] of [[() => ({ stdout: "\n" }), /no originalPath found/], [() => ({ error: new Error("no container") }), /failed: no container/]]) {
-		const log = quiet(t);
-		const f = fakeFetch({ [`GET /api/assets/${ASSET}`]: () => ({ body: {} }) });
-		const { gate } = makeGate(t, { exec: fakeExec({ docker }), fetch: f });
-		gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
-		await gate.whenIdle();
-		assert.match(log.error.join("\n"), why);
-		t.mock.restoreAll();
-	}
+test("a live photo clip with no originalPath is retried and logged, and nothing is changed", async (t) => {
+	const log = quiet(t);
+	const f = fakeFetch({ [`GET /api/assets/${ASSET}`]: () => ({ body: {} }) });
+	const { gate, exec } = makeGate(t, { fetch: f });
+	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
+	await gate.whenIdle();
+	assert.match(log.error.join("\n"), /attempt 3\/3 failed: no originalPath found/);
+	assert.equal(exec.calls.length, 0);
+	assert.ok(f.calls.every((c) => c.method === "GET"));
 });
 
 test("a live photo whose asset lookup fails is retried and logged", async (t) => {
@@ -372,10 +369,10 @@ test("a live photo whose asset lookup fails is retried and logged", async (t) =>
 test("a failed re-pairing is retried and logged", async (t) => {
 	const log = quiet(t);
 	const f = immichOk({
-		[`GET /api/assets/${ASSET}`]: () => ({ body: {} }),
+		[`GET /api/assets/${ASSET}`]: () => ({ body: { originalPath: "/data/v.mov" } }),
 		[`PATCH /api/assets/${STILL}`]: () => ({ status: 400, body: "bad" }),
 	});
-	const { gate } = makeGate(t, { exec: fakeExec({ ...fps("60"), docker: () => ({ stdout: "/data/v.mov" }) }), fetch: f });
+	const { gate } = makeGate(t, { exec: fakeExec(fps("60")), fetch: f });
 	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
 	await gate.whenIdle();
 	assert.match(log.error.join("\n"), /live photo re-pairing failed: 400 bad/);
