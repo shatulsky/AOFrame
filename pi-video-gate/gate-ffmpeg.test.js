@@ -38,7 +38,7 @@ function makeClip(file, { fps = 30, seconds = 1, audio = false, codec = "libx264
 
 // The streams of a file as ffprobe reports them, keyed by "video" / "audio".
 function streams(file) {
-	const out = childProcess.execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,avg_frame_rate", "-of", "json", file]);
+	const out = childProcess.execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_type,codec_name,avg_frame_rate,pix_fmt", "-of", "json", file]);
 	return Object.fromEntries(JSON.parse(out).streams.map((s) => [s.codec_type, s]));
 }
 
@@ -68,16 +68,28 @@ async function processClip(t, clipOptions) {
 	return { g, lines, uploads };
 }
 
-test("a 60 fps upload is replaced by a 30 fps H.264 copy that keeps its audio", { skip }, async (t) => {
-	const { g, lines, uploads } = await processClip(t, { fps: 60, audio: true });
-	assert.ok(lines.log.some((line) => line.includes("is 60.00fps - normalizing")), "probed fps");
+// The video and audio streams of the replacement the gate uploaded.
+function uploadedStreams({ g, uploads }) {
 	assert.equal(uploads.length, 1);
-	const uploaded = path.join(g.root, "uploaded.mp4");
-	fs.writeFileSync(uploaded, uploads[0]);
-	const { video, audio } = streams(uploaded);
+	const file = path.join(g.root, "uploaded.mp4");
+	fs.writeFileSync(file, uploads[0]);
+	return streams(file);
+}
+
+test("a 60 fps upload is replaced by a 30 fps H.264 copy that keeps its audio", { skip }, async (t) => {
+	const run = await processClip(t, { fps: 60, audio: true });
+	assert.ok(run.lines.log.some((line) => line.includes("is 60.00fps - normalizing")), "probed fps");
+	const { video, audio } = uploadedStreams(run);
 	assert.equal(video.avg_frame_rate, "30/1");
 	assert.equal(video.codec_name, "h264");
 	assert.equal(audio.codec_name, "aac");
+});
+
+// The frame shows no picture for 10-bit video. A 4:4:4 source can also have an
+// odd size, which the 4:2:0 output cannot hold.
+test("a 10-bit upload of an odd size is replaced by an 8-bit 4:2:0 copy", { skip }, async (t) => {
+	const run = await processClip(t, { fps: 60, extra: ["-vf", "scale=97:65", "-pix_fmt", "yuv444p10le"] });
+	assert.equal(uploadedStreams(run).video.pix_fmt, "yuv420p");
 });
 
 test("an NTSC 29.97 fps upload is probed as such and left alone", { skip }, async (t) => {

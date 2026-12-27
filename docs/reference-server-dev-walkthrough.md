@@ -81,14 +81,15 @@ Endpoints:
 - `DELETE /api/photos/:id` — removes the file and its manifest entry.
 
 Photos pass through untouched (no resizing/re-encoding). Videos don't -
-every upload is transcoded to 8-bit SDR H.264 (plain `libx264`/`-r 30`,
+every upload is transcoded to 8-bit H.264 (`libx264`, `-r 30`, `-pix_fmt yuv420p`,
 the same shape as `pi-video-gate`'s own fps-normalization command) before
 it's ever stored. This was added after confirming some phone HDR/10-bit
 exports (H.264 High 10 or HEVC Main10, BT.2020/HLG color) decode their
 audio track fine but never produce a visible video frame on this app's
 target hardware - reproduced identically on both the emulator's software
 decoder and the frame's Rockchip hardware decoder. A video that ffmpeg
-can't process at all is rejected with `400` rather than stored broken.
+can't process at all is rejected with `400` rather than stored broken. HDR
+colours are not tonemapped, so an HDR clip can look flat.
 
 ## Security posture — call this out explicitly if you extend it
 

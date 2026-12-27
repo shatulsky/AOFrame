@@ -25,16 +25,15 @@ const { execFile } = require("child_process");
 // High 10 or HEVC Main10, BT.2020/HLG color) decodes its audio track fine
 // on both the emulator's software decoder and the frame's Rockchip
 // hardware decoder, but produces zero visible video frames on either -
-// confirmed live, not a theoretical concern. Same ffmpeg shape as
-// pi-video-gate's own runFfmpeg() (-r 30, libx264, no explicit -pix_fmt) -
-// that command already re-encodes 10-bit HDR sources down to plain 8-bit
-// on the Immich path and is confirmed working on this hardware, so this
-// mirrors it rather than inventing a separate color-managed tonemap chain.
+// confirmed live, not a theoretical concern. -pix_fmt yuv420p is what makes
+// the output 8-bit: without it libx264 keeps the depth of the source. The
+// scale filter rounds an odd width or height down, which 4:2:0 cannot hold.
+// HDR colours are not tonemapped.
 function transcodeVideo(inputPath, outputPath) {
 	return new Promise((resolve, reject) => {
 		execFile(
 			"ffmpeg",
-			["-y", "-i", inputPath, "-r", "30", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
+			["-y", "-i", inputPath, "-r", "30", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
 			(error) => (error ? reject(error) : resolve())
 		);
 	});
