@@ -6,7 +6,6 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const childProcess = require("child_process");
 const fs = require("fs");
-const http = require("http");
 const os = require("os");
 const path = require("path");
 const { ASSET, NEW_ASSET, fakeFetch, makeGate, listen, quiet } = require("./gate-fixture");
