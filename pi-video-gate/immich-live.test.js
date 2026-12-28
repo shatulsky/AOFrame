@@ -123,11 +123,10 @@ test("the gate replaces a Live Photo clip in a real Immich", { skip, timeout: 18
 	t.mock.method(console, "error", (line) => errors.push(line));
 	const gate = createGate(config, { execFile, fetch: gateFetch, stateDir: work, maxAcceptableFps: 10, sleep: async () => {} });
 	// The webhooks of an upload, in order: the clip as a plain video, then the still.
-	const clip = await getAsset(clipId);
-	gate.enqueue({ id: clipId, type: "VIDEO", originalPath: clip.originalPath, originalFileName: clip.originalFileName });
+	gate.enqueue(clipId);
 	await gate.whenIdle();
 	assert.ok(lines.some((line) => line.includes("is a Live Photo clip")), "the clip was not left for its still");
-	gate.enqueue({ id: stillId, type: "IMAGE", livePhotoVideoId: clipId });
+	gate.enqueue(stillId);
 	await gate.whenIdle();
 
 	assert.deepEqual(errors, [], "the gate failed");

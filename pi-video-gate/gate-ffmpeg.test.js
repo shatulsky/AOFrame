@@ -59,6 +59,7 @@ function streams(file) {
 function immich() {
 	const uploads = [];
 	const fetch = fakeFetch({
+		[`GET /api/assets/${ASSET}`]: () => ({ body: { type: "VIDEO", originalPath: "/data/upload/clip.mp4" } }),
 		"POST /api/assets": async (init) => {
 			uploads.push(Buffer.from(await init.body.get("assetData").arrayBuffer()));
 			return { body: { id: NEW_ASSET } };
@@ -75,7 +76,7 @@ async function processClip(t, clipOptions) {
 	const g = makeGate(t, { exec: realExec, fetch });
 	const source = path.join(g.libraryDir, "upload", "clip.mp4");
 	makeClip(source, clipOptions);
-	g.gate.enqueue({ id: ASSET, type: "VIDEO", originalPath: "/data/upload/clip.mp4" });
+	g.gate.enqueue(ASSET);
 	await g.gate.whenIdle();
 	assert.deepEqual(lines.error, []);
 	return { g, lines, uploads };
@@ -114,7 +115,7 @@ for (const transfer of ["arib-std-b67", "smpte2084"]) {
 		const source = path.join(g.libraryDir, "upload", "clip.mp4");
 		fs.mkdirSync(path.dirname(source), { recursive: true });
 		makeHdrGrey(source, transfer);
-		g.gate.enqueue({ id: ASSET, type: "VIDEO", originalPath: "/data/upload/clip.mp4" });
+		g.gate.enqueue(ASSET);
 		await g.gate.whenIdle();
 		assert.deepEqual(lines.error, []);
 		const file = path.join(g.root, "uploaded.mp4");

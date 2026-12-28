@@ -189,43 +189,40 @@ function createGate(config, deps = {}) {
 	let processing = false;
 	let idleWaiters = [];
 
-	// Confirmed against a real test upload's webhook (logged via
-	// the raw-body line below) - Immich's AssetCreate webhook body is
-	// {type, trigger, data: {asset: {id, type, livePhotoVideoId,
-	// originalPath, originalFileName, fileCreatedAt, fileModifiedAt, ...}}}.
-	// Crucially the payload already includes originalPath - for the common
-	// plain-VIDEO case this means no extra API/DB round-trip is needed at
-	// all to locate the source file (see processAsset() below).
-	function extractAsset(body) {
-		return body?.data?.asset || null;
-	}
-
+	// The webhook has no auth and listens on the LAN, so its body is only a
+	// hint: the gate takes the asset id from it ({data: {asset: {id, ...}}})
+	// and asks Immich for everything else. A forged body cannot name another
+	// source file or another type. The id goes into a URL path and a file name,
+	// so it must be a UUID.
 	app.post("/immich-webhook", (req, res) => {
 		console.log(`[webhook] raw body: ${JSON.stringify(req.body)}`);
-		res.json({ status: "queued" });
-
-		const asset = extractAsset(req.body);
-		if (!asset?.id) {
+		const id = req.body?.data?.asset?.id;
+		if (!id) {
 			console.warn("[webhook] could not extract an asset from this payload shape - see raw body above");
-			return;
+			return res.json({ status: "queued" });
 		}
-		enqueue(asset);
+		if (typeof id !== "string" || !UUID_RE.test(id)) {
+			console.warn("[webhook] refused: the asset id is not a UUID");
+			return res.status(400).json({ status: "refused" });
+		}
+		res.json({ status: "queued" });
+		enqueue(id);
 	});
 
-	function enqueue(asset) {
-		if (queuedIds.has(asset.id)) {
-			console.log(`[queue] ${asset.id} already queued/in-flight - ignoring duplicate webhook`);
+	function enqueue(id) {
+		if (queuedIds.has(id)) {
+			console.log(`[queue] ${id} already queued/in-flight - ignoring duplicate webhook`);
 			return;
 		}
-		queuedIds.add(asset.id);
-		queue.push(asset);
+		queuedIds.add(id);
+		queue.push(id);
 		processNext();
 	}
 
 	async function processNext() {
 		if (processing) return;
-		const asset = queue.shift();
-		if (!asset) {
+		const id = queue.shift();
+		if (!id) {
 			const waiters = idleWaiters;
 			idleWaiters = [];
 			waiters.forEach((resolve) => resolve());
@@ -234,9 +231,9 @@ function createGate(config, deps = {}) {
 
 		processing = true;
 		try {
-			await processAssetWithRetry(asset);
+			await processAssetWithRetry(id);
 		} finally {
-			queuedIds.delete(asset.id);
+			queuedIds.delete(id);
 			processing = false;
 			processNext();
 		}
@@ -252,46 +249,35 @@ function createGate(config, deps = {}) {
 	// already-independently-running transcode job eventually produces its
 	// own (un-normalized) encoded-video file, which the gate above will
 	// serve once it exists, same as anything else.
-	async function processAssetWithRetry(asset) {
+	async function processAssetWithRetry(id) {
 		for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 			try {
-				await processAsset(asset);
+				await processAsset(id);
 				return;
 			} catch (error) {
-				console.error(`[process] ${asset.id} attempt ${attempt}/${MAX_ATTEMPTS} failed: ${error.message}`);
+				console.error(`[process] ${id} attempt ${attempt}/${MAX_ATTEMPTS} failed: ${error.message}`);
 				if (attempt < MAX_ATTEMPTS) await (deps.sleep || sleep)(RETRY_DELAY_MS);
 			}
 		}
 		console.error(
-			`[process] ${asset.id} FAILED after ${MAX_ATTEMPTS} attempts - falling back to Immich's own transcode (unprotected fps)`
+			`[process] ${id} FAILED after ${MAX_ATTEMPTS} attempts - falling back to Immich's own transcode (unprotected fps)`
 		);
 	}
 
-	async function processAsset(asset) {
-		const isLivePhotoStill = asset.type === "IMAGE" && asset.livePhotoVideoId;
+	// The key needs asset.read.
+	async function processAsset(id) {
+		let asset = await immichGet(`/api/assets/${id}`);
+		const isLivePhotoStill = asset.type === "IMAGE" && Boolean(asset.livePhotoVideoId);
 		if (asset.type !== "VIDEO" && !isLivePhotoStill) return;
 
-		// The plain-VIDEO case (the common one) already has everything from
-		// the webhook payload itself. A Live Photo's motion clip is a
-		// separate, otherwise-hidden asset the payload doesn't describe:
-		// that one case asks the asset API (the key needs asset.read).
-		let videoAssetId = asset.id;
-		let originalDataPath = asset.originalPath;
-		let originalFileName = asset.originalFileName;
-		let fileCreatedAt = asset.fileCreatedAt;
-		let fileModifiedAt = asset.fileModifiedAt;
-
+		// A Live Photo's motion clip is a separate, otherwise-hidden asset.
+		let videoAssetId = id;
 		if (isLivePhotoStill) {
 			videoAssetId = asset.livePhotoVideoId;
-			// The webhook has no auth, and the id goes into a URL path and a file name.
-			if (!UUID_RE.test(videoAssetId)) throw new Error("invalid asset id");
-			const videoAsset = await immichGet(`/api/assets/${videoAssetId}`);
-			originalDataPath = videoAsset.originalPath;
-			if (!originalDataPath) throw new Error(`no originalPath found for ${videoAssetId}`);
-			originalFileName = videoAsset.originalFileName;
-			fileCreatedAt = videoAsset.fileCreatedAt;
-			fileModifiedAt = videoAsset.fileModifiedAt;
+			asset = await immichGet(`/api/assets/${videoAssetId}`);
 		}
+		const { originalPath: originalDataPath, originalFileName, fileCreatedAt, fileModifiedAt } = asset;
+		if (!originalDataPath) throw new Error(`no originalPath found for ${videoAssetId}`);
 
 		const hostPath = originalDataPath.replace(/^\/data\//, `${LIBRARY_DIR}/`);
 		const fps = await probeFps(hostPath);
@@ -345,8 +331,8 @@ function createGate(config, deps = {}) {
 		// /api/assets/{stillId} with the new video's id in the body -
 		// confirmed live to correctly restore the pairing.
 		if (isLivePhotoStill) {
-			await setLivePhotoPairing(asset.id, newAssetId);
-			console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-paired as ${asset.id}'s Live Photo clip`);
+			await setLivePhotoPairing(id, newAssetId);
+			console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-paired as ${id}'s Live Photo clip`);
 		}
 
 		await triggerVideoConversion();
