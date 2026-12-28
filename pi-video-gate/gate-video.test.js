@@ -444,6 +444,38 @@ test("a failed re-pairing is retried and logged", async (t) => {
 	assert.match(log.error.join("\n"), /live photo re-pairing failed: 400 bad/);
 });
 
+// The forced delete of the old clip clears the still's pairing in Immich, so a
+// run from the start would find a plain image and end as a success.
+test("after the old clip is deleted, a failed pairing or job trigger is retried alone", async (t) => {
+	for (const failing of [`PATCH /api/assets/${STILL}`, "PUT /api/jobs/videoConversion"]) {
+		const log = quiet(t);
+		let deleted = false;
+		let failures = 1;
+		const routes = {
+			[`GET /api/assets/${STILL}`]: () => ({ body: deleted ? { type: "IMAGE", livePhotoVideoId: null } : STILL_ASSET }),
+			...assetRoute(ASSET, VIDEO),
+			"DELETE /api/assets": () => { deleted = true; return { body: "" }; },
+			[`PATCH /api/assets/${STILL}`]: () => ({ body: {} }),
+		};
+		const f = immichOk(routes);
+		const answer = f.fn;
+		f.fn = async (url, init = {}) => {
+			const response = await answer(url, init);
+			return `${init.method} ${new URL(url).pathname}` === failing && failures-- > 0 ? new Response("busy", { status: 500 }) : response;
+		};
+		const { gate } = makeGate(t, { exec: fakeExec(fps("60")), fetch: f });
+		gate.enqueue(STILL);
+		await gate.whenIdle();
+		const done = f.calls.map((c) => `${c.method} ${c.path}`);
+		assert.equal(done.filter((c) => c === failing).length, 2, failing);
+		assert.equal(done.filter((c) => c === "POST /api/assets").length, 1, failing);
+		assert.ok(done.includes("PUT /api/jobs/videoConversion"), failing);
+		assert.match(log.error.join("\n"), /attempt 1\/3 failed/);
+		assert.doesNotMatch(log.error.join("\n"), /FAILED after/);
+		t.mock.restoreAll();
+	}
+});
+
 test("whenIdle settles at once when nothing is queued", async (t) => {
 	const { gate } = makeGate(t);
 	await gate.whenIdle();

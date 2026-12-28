@@ -231,7 +231,7 @@ function createGate(config, deps = {}) {
 
 		processing = true;
 		try {
-			await processAssetWithRetry(id);
+			await withRetry(id, () => processAsset(id), "falling back to Immich's own transcode (unprotected fps)");
 		} finally {
 			queuedIds.delete(id);
 			processing = false;
@@ -249,19 +249,17 @@ function createGate(config, deps = {}) {
 	// already-independently-running transcode job eventually produces its
 	// own (un-normalized) encoded-video file, which the gate above will
 	// serve once it exists, same as anything else.
-	async function processAssetWithRetry(id) {
+	async function withRetry(id, step, outcome) {
 		for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
 			try {
-				await processAsset(id);
+				await step();
 				return;
 			} catch (error) {
 				console.error(`[process] ${id} attempt ${attempt}/${MAX_ATTEMPTS} failed: ${error.message}`);
 				if (attempt < MAX_ATTEMPTS) await (deps.sleep || sleep)(RETRY_DELAY_MS);
 			}
 		}
-		console.error(
-			`[process] ${id} FAILED after ${MAX_ATTEMPTS} attempts - falling back to Immich's own transcode (unprotected fps)`
-		);
+		console.error(`[process] ${id} FAILED after ${MAX_ATTEMPTS} attempts - ${outcome}`);
 	}
 
 	// The key needs asset.read.
@@ -330,13 +328,19 @@ function createGate(config, deps = {}) {
 		// already-uploaded video). The fix is a separate call: PATCH
 		// /api/assets/{stillId} with the new video's id in the body -
 		// confirmed live to correctly restore the pairing.
+		// The old clip is gone now, so a run from the start cannot redo what
+		// follows: each step is retried alone.
 		if (isLivePhotoStill) {
-			await setLivePhotoPairing(id, newAssetId);
-			console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-paired as ${id}'s Live Photo clip`);
+			await withRetry(id, async () => {
+				await setLivePhotoPairing(id, newAssetId);
+				console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-paired as ${id}'s Live Photo clip`);
+			}, `${newAssetId} is not paired with its still`);
 		}
 
-		await triggerVideoConversion();
-		console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-transcode triggered`);
+		await withRetry(id, async () => {
+			await triggerVideoConversion();
+			console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-transcode triggered`);
+		}, `no re-transcode triggered for ${newAssetId}`);
 	}
 
 	// Apple's tag that links a Live Photo's clip and still; "" when there is none.
