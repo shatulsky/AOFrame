@@ -107,7 +107,8 @@ test("the gate replaces a Live Photo clip in a real Immich", { skip, timeout: 18
 	ffmpeg("-f", "lavfi", "-i", "testsrc=size=96x64", "-frames:v", "1", stillFile);
 	fs.appendFileSync(stillFile, unique);
 	// 24 fps: the deployed gate leaves it alone, the gate under test replaces it.
-	ffmpeg("-f", "lavfi", "-i", "testsrc=size=96x64:rate=24:duration=1", "-pix_fmt", "yuv420p", "-metadata", `comment=${unique}`, clipFile);
+	ffmpeg("-f", "lavfi", "-i", "testsrc=size=96x64:rate=24:duration=1", "-pix_fmt", "yuv420p",
+		"-movflags", "use_metadata_tags", "-metadata", "com.apple.quicktime.content.identifier=" + unique, clipFile);
 
 	const stillId = await upload(stillFile, "image/jpeg", takenAt);
 	const clipId = await upload(clipFile, "video/mp4", takenAt);
@@ -116,10 +117,16 @@ test("the gate replaces a Live Photo clip in a real Immich", { skip, timeout: 18
 	await settle();
 
 	const errors = [];
-	for (const level of ["log", "warn"]) t.mock.method(console, level, () => {});
+	const lines = [];
+	t.mock.method(console, "log", (line) => lines.push(line));
+	t.mock.method(console, "warn", () => {});
 	t.mock.method(console, "error", (line) => errors.push(line));
 	const gate = createGate(config, { execFile, fetch: gateFetch, stateDir: work, maxAcceptableFps: 10, sleep: async () => {} });
-	// The webhook's asset object for a Live Photo still.
+	// The webhooks of an upload, in order: the clip as a plain video, then the still.
+	const clip = await getAsset(clipId);
+	gate.enqueue({ id: clipId, type: "VIDEO", originalPath: clip.originalPath, originalFileName: clip.originalFileName });
+	await gate.whenIdle();
+	assert.ok(lines.some((line) => line.includes("is a Live Photo clip")), "the clip was not left for its still");
 	gate.enqueue({ id: stillId, type: "IMAGE", livePhotoVideoId: clipId });
 	await gate.whenIdle();
 

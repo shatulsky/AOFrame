@@ -15,6 +15,10 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
    an HDR (PQ or HLG) source to BT.709 (needs an ffmpeg with `zscale`). A video of 30fps or less
    that is not 8-bit 4:2:0 (10-bit, HDR) is left to Immich's own transcode: the
    gate does not serve its original, and gives 404 until the transcode exists.
+   An upload sends a Live Photo's clip before its still. So the gate does not
+   replace a clip that has Apple's content identifier when the clip's own webhook
+   comes: it replaces and pairs it on the webhook of the still. With no such
+   webhook the clip stays as it is.
 3. **Webcam clip capture** (`GET /webcam/clips`, `GET /webcam/clip/:id`) - grabs a
    fresh ~30s clip from each configured live webcam every 30 minutes (skipping
    the whole cycle while the frame is in its night-mode sleep window, if
@@ -139,7 +143,7 @@ IMMICH_LIVE=1 node --test immich-live.test.js
 ```
 
 It uploads a small still and clip of its own, pairs them, and runs the gate on
-them as on a Live Photo: the path lookup, the normalization, the upload, the
+them as on a Live Photo, the clip's own webhook first: the path lookup, the normalization, the upload, the
 delete by id, the pairing and the video conversion job. Then it deletes by id
 the assets that it created. It takes about 40 s, mostly the two 15 s waits for
 the deployed gate (`IMMICH_LIVE_SETTLE_MS`). The test assets can show on the

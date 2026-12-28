@@ -310,6 +310,15 @@ function createGate(config, deps = {}) {
 			return;
 		}
 
+		// An upload sends a Live Photo's clip before the still that names it, so
+		// this webhook looks like a plain video. A replacement now makes Immich
+		// refuse the still, or leaves it unpaired. The file's content identifier
+		// marks such a clip: the still's own webhook replaces and pairs it.
+		if (!isLivePhotoStill && (await probeContentIdentifier(hostPath))) {
+			console.log(`[process] ${videoAssetId} is a Live Photo clip - waiting for its still's webhook`);
+			return;
+		}
+
 		console.log(`[process] ${videoAssetId} is ${fps.toFixed(2)}fps - normalizing to 30fps`);
 		const normalizedPath = path.join(TMP_DIR, `${videoAssetId}-normalized.mp4`);
 		// Upload BEFORE delete, and only delete once the upload is confirmed
@@ -342,6 +351,17 @@ function createGate(config, deps = {}) {
 
 		await triggerVideoConversion();
 		console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-transcode triggered`);
+	}
+
+	// Apple's tag that links a Live Photo's clip and still; "" when there is none.
+	function probeContentIdentifier(filePath) {
+		return new Promise((resolve, reject) => {
+			execFile(
+				"ffprobe",
+				["-v", "error", "-show_entries", "format_tags=com.apple.quicktime.content.identifier", "-of", "csv=p=0", filePath],
+				(error, stdout) => (error ? reject(error) : resolve(stdout.trim()))
+			);
+		});
 	}
 
 	// `csv=p=0` leaves a trailing

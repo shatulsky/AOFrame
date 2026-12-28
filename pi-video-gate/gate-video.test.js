@@ -7,8 +7,11 @@ const fs = require("fs");
 const path = require("path");
 const { ASSET, STILL, NEW_ASSET, fakeExec, fakeFetch, makeGate, listen, quiet } = require("./gate-fixture");
 
-// The frame rate and the pixel format are two separate ffprobe runs.
-const fps = (value, pixFmt = "yuv420p\n") => ({ ffprobe: (args) => ({ stdout: args.includes("stream=pix_fmt") ? pixFmt : value }) });
+// The frame rate, the pixel format and the Live Photo tag are separate ffprobe runs.
+const CID_ENTRY = "format_tags=com.apple.quicktime.content.identifier";
+const fps = (value, pixFmt = "yuv420p\n", contentId = "") => ({
+	ffprobe: (args) => ({ stdout: args.includes(CID_ENTRY) ? contentId : args.includes("stream=pix_fmt") ? pixFmt : value }),
+});
 
 function encodedFile(libraryDir, id) {
 	const p = path.join(libraryDir, "encoded-video", "lib-1", id.slice(0, 2), id.slice(2, 4), `${id}.mp4`);
@@ -223,6 +226,26 @@ test("a 60 fps video is normalized: ffmpeg under nice, upload, then delete, then
 	assert.equal(f.calls[0].init.headers["x-api-key"], "test-key");
 	assert.deepEqual(JSON.parse(f.calls[1].init.body), { ids: [ASSET], force: true });
 	assert.deepEqual(fs.readdirSync(path.join(stateDir, "tmp")), []);
+});
+
+// An upload sends the clip first: its webhook comes before anything names it.
+test("a Live Photo clip above 30 fps is left alone until its still's webhook, then replaced and paired", async (t) => {
+	const log = quiet(t);
+	const f = immichOk({
+		[`GET /api/assets/${ASSET}`]: () => ({ body: { originalPath: "/data/upload/x/clip.mov" } }),
+		[`PATCH /api/assets/${STILL}`]: () => ({ body: {} }),
+	});
+	const { gate, stateDir } = makeGate(t, { exec: fakeExec(fps("60", "yuv420p", "1B2C-CID\n")), fetch: f });
+	gate.enqueue(videoEvent().data.asset);
+	await gate.whenIdle();
+	assert.equal(f.calls.length, 0);
+	assert.equal(fs.existsSync(path.join(stateDir, "confirmed.json")), false);
+	assert.match(log.log.join("\n"), /waiting for its still/);
+
+	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
+	await gate.whenIdle();
+	assert.deepEqual(f.calls.map((c) => c.method), ["GET", "POST", "DELETE", "PATCH", "PUT"]);
+	assert.deepEqual(log.error, []);
 });
 
 test("upload metadata falls back to now and the file name when the payload has none", async (t) => {

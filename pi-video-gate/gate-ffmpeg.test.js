@@ -125,6 +125,14 @@ for (const transfer of ["arib-std-b67", "smpte2084"]) {
 	});
 }
 
+// The real tag, as an iPhone writes it.
+test("a 60 fps Live Photo clip is left for its still", { skip }, async (t) => {
+	const extra = ["-movflags", "use_metadata_tags", "-metadata", "com.apple.quicktime.content.identifier=1B2C-CID"];
+	const { lines, uploads } = await processClip(t, { fps: 60, extra });
+	assert.ok(lines.log.some((line) => line.includes("is a Live Photo clip")), lines.log.join("\n"));
+	assert.equal(uploads.length, 0);
+});
+
 test("an NTSC 29.97 fps upload is probed as such and left alone", { skip }, async (t) => {
 	const { g, lines, uploads } = await processClip(t, { fps: "30000/1001" });
 	assert.ok(lines.log.some((line) => line.includes("already 29.97fps")), "probed fps");
