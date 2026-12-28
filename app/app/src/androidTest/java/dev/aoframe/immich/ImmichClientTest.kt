@@ -3,8 +3,10 @@ package dev.aoframe.immich
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -108,10 +110,10 @@ class ImmichClientTest {
     }
 
     @Test
-    fun paginationFollowsNextPageAcrossMultipleRequests() = runBlocking {
+    fun paginationSendsTheCursorOfEachResponseWithTheTypeFilter() = runBlocking {
         server.enqueue(
             MockResponse().setBody(
-                """{"assets": {"items": [{"id": "a", "width": 1, "height": 1}], "nextPage": "2"}}"""
+                """{"assets": {"items": [{"id": "a", "width": 1, "height": 1}], "nextCursor": "c2"}}"""
             )
         )
         server.enqueue(
@@ -122,9 +124,19 @@ class ImmichClientTest {
 
         val results = client.fetchAssetsOfType("IMAGE")
 
-        assertEquals(2, results.size)
-        assertEquals(setOf("a", "b"), results.map { it.id }.toSet())
+        assertEquals(listOf("a", "b"), results.map { it.id })
         assertEquals(2, server.requestCount)
+        val first = JSONObject(server.takeRequest().body.readUtf8())
+        val second = JSONObject(server.takeRequest().body.readUtf8())
+        // Immich picks the cursor-paged search by `filter`, and rejects
+        // the flat `type` field next to `cursor`.
+        for (body in listOf(first, second)) {
+            assertEquals("IMAGE", body.getJSONObject("filter").getJSONObject("type").getString("eq"))
+            assertFalse(body.has("type"))
+            assertFalse(body.has("page"))
+        }
+        assertFalse(first.has("cursor"))
+        assertEquals("c2", second.getString("cursor"))
     }
 
     @Test
@@ -245,12 +257,12 @@ class ImmichClientTest {
     }
 
     @Test
-    fun paginationStopsWhenNextPageIsJsonNullOrThePageIsEmpty() = runBlocking {
-        server.enqueue(MockResponse().setBody("""{"assets": {"items": [{"id": "a"}], "nextPage": null}}"""))
+    fun paginationStopsWhenNextCursorIsJsonNullOrThePageIsEmpty() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"assets": {"items": [{"id": "a"}], "nextCursor": null}}"""))
         assertEquals(1, client.fetchAssetsOfType("IMAGE").size)
         assertEquals(1, server.requestCount)
 
-        server.enqueue(MockResponse().setBody("""{"assets": {"items": [], "nextPage": "2"}}"""))
+        server.enqueue(MockResponse().setBody("""{"assets": {"items": [], "nextCursor": "c2"}}"""))
         assertEquals(0, client.fetchAssetsOfType("IMAGE").size)
         assertEquals(2, server.requestCount)
     }

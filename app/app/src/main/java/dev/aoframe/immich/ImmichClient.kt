@@ -49,12 +49,16 @@ class ImmichClient(private val secrets: ImmichSecrets) {
 
     suspend fun fetchAssetsOfType(type: String): List<ImmichAsset> = withContext(Dispatchers.IO) {
         val results = mutableListOf<ImmichAsset>()
-        var page = 1
+        var cursor: String? = null
         while (true) {
             val requestBody = JSONObject().apply {
                 put("size", PAGE_SIZE)
-                put("page", page)
-                put("type", type)
+                // Immich pages by cursor only when the request has a
+                // `filter`: without it the first response has no
+                // nextCursor, and a flat `type` next to `cursor` is a 400.
+                // This shape also returns trashed assets (dropped below).
+                put("filter", JSONObject().put("type", JSONObject().put("eq", type)))
+                cursor?.let { put("cursor", it) }
             }
             val response = requestObject("POST", "/api/search/metadata", requestBody)
             val assetsObject = response.optJSONObject("assets")
@@ -100,13 +104,11 @@ class ImmichClient(private val secrets: ImmichSecrets) {
                 )
             }
 
-            // Immich returns nextPage as a string even though the request
-            // body's `page` field must be a number.
-            val nextPage = assetsObject?.opt("nextPage")
-            if (nextPage == null || nextPage == JSONObject.NULL || items.length() == 0) {
+            // isNull first: optString turns a JSON null into "null".
+            if (assetsObject == null || assetsObject.isNull("nextCursor") || items.length() == 0) {
                 break
             }
-            page = nextPage.toString().toInt()
+            cursor = assetsObject.getString("nextCursor")
         }
         results
     }
