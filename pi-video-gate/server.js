@@ -176,7 +176,12 @@ function createGate(config, deps = {}) {
 
 		const confirmedPath = loadConfirmed()[id];
 		if (confirmedPath && fs.existsSync(confirmedPath)) {
-			return sendVideo(req, res, confirmedPath, fs.statSync(confirmedPath).size);
+			const { size } = fs.statSync(confirmedPath);
+			if (!isCompleteMp4(confirmedPath, size)) {
+				console.warn(`[gate] ${id} not served: its original is an incomplete MP4`);
+				return res.status(404).end();
+			}
+			return sendVideo(req, res, confirmedPath, size);
 		}
 
 		res.status(404).end();
