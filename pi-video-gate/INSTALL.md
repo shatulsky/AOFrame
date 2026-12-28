@@ -5,11 +5,11 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
 1. **Video-ready gate** (`GET /video/:id`) - the frame fetches video through this
    instead of hitting Immich's `/api/assets/{id}/video/playback` directly. Only
    serves a file when it is complete: the MP4 boxes fill the file and include the
-   index (`moov`) and the media (`mdat`). A transcoded file must also be unchanged
-   for 10 s. This applies to a transcoded file and to a confirmed original.
-   Otherwise it gives a plain 404, and the frame tries again at the next sync.
-   It sends `Content-Length` and answers `HEAD`, so the frame downloads a video
-   again when its cached size differs.
+   index (`moov`) and the media (`mdat`). This applies to a transcoded file and to
+   a confirmed original. A transcoded file must also be unchanged for 10 s.
+   Otherwise the gate gives a plain 404, and the frame tries again at the next
+   sync. It sends `Content-Length` and answers `HEAD`, so the frame downloads a
+   video again when its cached size differs.
 2. **fps normalization** - a second Immich `AssetCreate` webhook (separate from
    the frame's existing one) triggers this service to check any new video's
    frame rate and re-encode to 30fps if needed, outside Immich entirely (Immich
