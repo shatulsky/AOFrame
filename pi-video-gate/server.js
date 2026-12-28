@@ -238,7 +238,7 @@ function createGate(config, deps = {}) {
 
 		processing = true;
 		try {
-			await withRetry(id, () => processAsset(id), "falling back to Immich's own transcode (unprotected fps)");
+			await withRetry(id, () => processAsset(id), "the original stays in Immich, not normalized and not tonemapped");
 		} finally {
 			queuedIds.delete(id);
 			processing = false;
@@ -327,7 +327,7 @@ function createGate(config, deps = {}) {
 		let newAssetId;
 		try {
 			// -fpsmax keeps a slower source at its own rate.
-				await runFfmpeg(hostPath, normalizedPath, overCap ? ["-r", "30"] : ["-fpsmax", "30"]);
+			await runFfmpeg(hostPath, normalizedPath, overCap ? ["-r", "30"] : ["-fpsmax", "30"]);
 			newAssetId = await uploadReplacement(normalizedPath, { originalFileName, fileCreatedAt, fileModifiedAt });
 			await deleteAsset(videoAssetId);
 		} finally {
