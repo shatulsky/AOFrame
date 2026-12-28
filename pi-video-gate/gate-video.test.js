@@ -7,7 +7,8 @@ const fs = require("fs");
 const path = require("path");
 const { ASSET, STILL, NEW_ASSET, fakeExec, fakeFetch, makeGate, listen, quiet } = require("./gate-fixture");
 
-// The frame rate, the pixel format and the Live Photo tag are separate ffprobe runs.
+// The frame rate, the pixel format, the colour transfer and the Live Photo tag
+// are separate ffprobe runs; `value` also answers the transfer one (SDR).
 const CID_ENTRY = "format_tags=com.apple.quicktime.content.identifier";
 const fps = (value, pixFmt = "yuv420p\n", contentId = "") => ({
 	ffprobe: (args) => ({ stdout: args.includes(CID_ENTRY) ? contentId : args.includes("stream=pix_fmt") ? pixFmt : value }),
@@ -258,13 +259,23 @@ test("a 30 fps video that is not 8-bit 4:2:0 is not offered as a raw original", 
 	}
 });
 
+test("a failed colour transfer probe does not mark the original safe", async (t) => {
+	const log = quiet(t);
+	const script = { ffprobe: (args) => (args.includes("stream=color_transfer") ? { error: new Error("probe died") } : fps("30").ffprobe(args)) };
+	const { gate, stateDir } = makeGate(t, { exec: fakeExec(script), fetch: immich() });
+	gate.enqueue(ASSET);
+	await gate.whenIdle();
+	assert.equal(fs.existsSync(path.join(stateDir, "confirmed.json")), false);
+	assert.match(log.error.join("\n"), /probe died/);
+});
+
 test("a 30 fps (or 29.97) 8-bit video is only probed and recorded as confirmed safe", async (t) => {
 	quiet(t);
 	for (const [out, label] of [["30/1\n", "30"], ["30000/1001,\n", "29.97 with csv comma"], ["25\n", "bare number"]]) {
 		const { gate, exec, fetch: f, stateDir, libraryDir } = makeGate(t, { exec: fakeExec(fps(out)), fetch: immich() });
 		gate.enqueue(ASSET);
 		await gate.whenIdle();
-		assert.deepEqual(exec.calls.map((c) => c[0]), ["ffprobe", "ffprobe"], label);
+		assert.deepEqual(exec.calls.map((c) => c[0]), ["ffprobe", "ffprobe", "ffprobe"], label);
 		assert.equal(exec.calls[0][1].at(-1), `${libraryDir}/upload/a/clip.mov`, label);
 		assert.deepEqual(methods(f), ["GET"], label);
 		const confirmed = JSON.parse(fs.readFileSync(path.join(stateDir, "confirmed.json"), "utf8"));
@@ -377,11 +388,11 @@ test("a duplicate webhook for a queued asset is ignored; after it finished, a ne
 	gate.enqueue(ASSET);
 	gate.enqueue(ASSET);
 	await gate.whenIdle();
-	assert.equal(exec.calls.length, 2);
+	assert.equal(exec.calls.length, 3);
 	assert.match(log.log.join("\n"), /already queued\/in-flight/);
 	gate.enqueue(ASSET);
 	await gate.whenIdle();
-	assert.equal(exec.calls.length, 4);
+	assert.equal(exec.calls.length, 6);
 });
 
 test("assets are processed one at a time, in order", async (t) => {
@@ -392,7 +403,7 @@ test("assets are processed one at a time, in order", async (t) => {
 	const exec = fakeExec();
 	const slowProbe = (cmd, args, cb) => {
 		const format = args.includes("stream=pix_fmt");
-		running++; most = Math.max(most, running); if (!format) order.push(args.at(-1));
+		running++; most = Math.max(most, running); if (args.includes("stream=avg_frame_rate")) order.push(args.at(-1));
 		setTimeout(() => { running--; cb(null, format ? "yuv420p" : "30", ""); }, 5);
 	};
 	const ids = ["1", "2", "3"].map((n) => `${ASSET.slice(0, -1)}${n}`);
