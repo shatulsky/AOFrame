@@ -42,9 +42,18 @@ async function webhook(url, body) {
 
 const videoEvent = (extra = {}) => ({ data: { asset: { id: ASSET, type: "VIDEO", originalPath: "/data/upload/a/clip.mov", originalFileName: "clip.mov", fileCreatedAt: "c", fileModifiedAt: "m", ...extra } } });
 
+// What GET /api/assets/{id} answers.
+const VIDEO = { type: "VIDEO", originalPath: "/data/upload/a/clip.mov", originalFileName: "clip.mov", fileCreatedAt: "c", fileModifiedAt: "m" };
+const STILL_ASSET = { type: "IMAGE", livePhotoVideoId: ASSET };
+const assetRoute = (id, body) => ({ [`GET /api/assets/${id}`]: () => ({ body }) });
+const methods = (f) => f.calls.map((c) => c.method);
+
+// Immich with ASSET as a plain video.
+const immich = (extra = {}) => fakeFetch({ ...assetRoute(ASSET, VIDEO), ...extra });
+
 // Immich routes for a full normalization of ASSET.
 function immichOk(extra = {}) {
-	return fakeFetch({
+	return immich({
 		"POST /api/assets": () => ({ body: { id: NEW_ASSET } }),
 		"DELETE /api/assets": () => ({ body: "" }),
 		"PUT /api/jobs/videoConversion": () => ({ body: {} }),
@@ -173,12 +182,53 @@ test("webhook: answers queued at once, even for a payload without an asset", asy
 
 test("webhook: an image without a live photo clip is ignored, with no error", async (t) => {
 	const log = quiet(t);
-	const { gate, exec } = makeGate(t);
+	const { gate, exec } = makeGate(t, { fetch: immich(assetRoute(ASSET, { type: "IMAGE", originalPath: "/data/a.jpg" })) });
 	const url = await listen(t, gate.app);
-	await webhook(url, { data: { asset: { id: ASSET, type: "IMAGE" } } });
+	await webhook(url, videoEvent());
 	await gate.whenIdle();
 	assert.equal(exec.calls.length, 0);
 	assert.deepEqual(log.error, []);
+});
+
+test("webhook: an id that is not a UUID is refused and never reaches Immich", async (t) => {
+	const log = quiet(t);
+	const { gate, exec, fetch: f } = makeGate(t);
+	const url = await listen(t, gate.app);
+	for (const id of ["../x", `${ASSET}/../x`, `x${ASSET}`, 7, [ASSET], { id: ASSET }]) {
+		const res = await webhook(url, videoEvent({ id }));
+		assert.equal(res.status, 400, JSON.stringify(id));
+		assert.deepEqual(await res.json(), { status: "refused" });
+	}
+	await gate.whenIdle();
+	assert.equal(f.calls.length, 0);
+	assert.equal(exec.calls.length, 0);
+	assert.match(log.warn.join("\n"), /not a UUID/);
+});
+
+// The webhook has no auth: a forged body must not choose the source file.
+test("webhook: the type, the path and the Live Photo clip come from Immich, not from the body", async (t) => {
+	quiet(t);
+	const forged = { originalPath: "http://attacker.test/fast.mp4", originalFileName: "evil.mov", fileCreatedAt: "x", livePhotoVideoId: STILL };
+	const { gate, exec, fetch: f, libraryDir } = makeGate(t, { exec: fakeExec(fps("60")), fetch: immichOk() });
+	const url = await listen(t, gate.app);
+	assert.equal((await webhook(url, videoEvent({ type: "IMAGE", ...forged }))).status, 200);
+	await gate.whenIdle();
+	const source = `${libraryDir}/upload/a/clip.mov`;
+	assert.ok(exec.calls.every((c) => !c[1].includes(forged.originalPath)));
+	const ffmpeg = exec.calls.find((c) => c[0] === "nice")[1];
+	assert.equal(ffmpeg[ffmpeg.indexOf("-i") + 1], source);
+	assert.equal(f.calls.find((c) => c.method === "POST").init.body.get("filename"), "clip.mov");
+	assert.deepEqual(f.calls.map((c) => `${c.method} ${c.path}`), [`GET /api/assets/${ASSET}`, "POST /api/assets", "DELETE /api/assets", "PUT /api/jobs/videoConversion"]);
+});
+
+test("webhook: a body that calls an image a video changes nothing", async (t) => {
+	quiet(t);
+	const { gate, exec, fetch: f } = makeGate(t, { fetch: immich(assetRoute(ASSET, { type: "IMAGE", originalPath: "/data/a.jpg" })) });
+	const url = await listen(t, gate.app);
+	await webhook(url, videoEvent());
+	await gate.whenIdle();
+	assert.equal(exec.calls.length, 0);
+	assert.deepEqual(methods(f), ["GET"]);
 });
 
 // The frame shows no picture for a 10-bit original. Immich transcodes every
@@ -187,8 +237,8 @@ test("a 30 fps video that is not 8-bit 4:2:0 is not offered as a raw original", 
 	const log = quiet(t);
 	for (const [pixFmt, confirmed] of [["yuv420p10le\n", false], ["yuv444p,\n", false], ["yuvj420p\n", true]]) {
 		log.log.length = 0;
-		const { gate, stateDir } = makeGate(t, { exec: fakeExec(fps("30/1", pixFmt)) });
-		gate.enqueue(videoEvent().data.asset);
+		const { gate, stateDir } = makeGate(t, { exec: fakeExec(fps("30/1", pixFmt)), fetch: immich() });
+		gate.enqueue(ASSET);
 		await gate.whenIdle();
 		assert.equal(fs.existsSync(path.join(stateDir, "confirmed.json")), confirmed, pixFmt);
 		assert.equal(log.log.some((line) => line.includes("waiting for Immich's transcode")), !confirmed, pixFmt);
@@ -199,12 +249,12 @@ test("a 30 fps video that is not 8-bit 4:2:0 is not offered as a raw original", 
 test("a 30 fps (or 29.97) 8-bit video is only probed and recorded as confirmed safe", async (t) => {
 	quiet(t);
 	for (const [out, label] of [["30/1\n", "30"], ["30000/1001,\n", "29.97 with csv comma"], ["25\n", "bare number"]]) {
-		const { gate, exec, fetch: f, stateDir, libraryDir } = makeGate(t, { exec: fakeExec(fps(out)) });
-		gate.enqueue(videoEvent().data.asset);
+		const { gate, exec, fetch: f, stateDir, libraryDir } = makeGate(t, { exec: fakeExec(fps(out)), fetch: immich() });
+		gate.enqueue(ASSET);
 		await gate.whenIdle();
 		assert.deepEqual(exec.calls.map((c) => c[0]), ["ffprobe", "ffprobe"], label);
 		assert.equal(exec.calls[0][1].at(-1), `${libraryDir}/upload/a/clip.mov`, label);
-		assert.equal(f.calls.length, 0, label);
+		assert.deepEqual(methods(f), ["GET"], label);
 		const confirmed = JSON.parse(fs.readFileSync(path.join(stateDir, "confirmed.json"), "utf8"));
 		assert.deepEqual(confirmed, { [ASSET]: `${libraryDir}/upload/a/clip.mov` }, label);
 	}
@@ -213,18 +263,18 @@ test("a 30 fps (or 29.97) 8-bit video is only probed and recorded as confirmed s
 test("a 60 fps video is normalized: ffmpeg under nice, upload, then delete, then re-transcode", async (t) => {
 	quiet(t);
 	const { gate, exec, fetch: f, stateDir } = makeGate(t, { exec: fakeExec(fps("60/1,\n")), fetch: immichOk() });
-	gate.enqueue(videoEvent().data.asset);
+	gate.enqueue(ASSET);
 	await gate.whenIdle();
 	const ffmpeg = exec.calls.find((c) => c[0] === "nice")[1];
 	assert.deepEqual(ffmpeg.slice(0, 4), ["-n", "15", "ffmpeg", "-y"]);
 	assert.ok(ffmpeg.includes("-threads") && ffmpeg.includes("30"));
-	assert.deepEqual(f.calls.map((c) => `${c.method} ${c.path}`), ["POST /api/assets", "DELETE /api/assets", "PUT /api/jobs/videoConversion"]);
-	const form = f.calls[0].init.body;
+	assert.deepEqual(f.calls.map((c) => `${c.method} ${c.path}`), [`GET /api/assets/${ASSET}`, "POST /api/assets", "DELETE /api/assets", "PUT /api/jobs/videoConversion"]);
+	const form = f.calls[1].init.body;
 	assert.equal(form.get("filename"), "clip.mov");
 	assert.equal(form.get("fileCreatedAt"), "c");
 	assert.equal(form.get("fileModifiedAt"), "m");
-	assert.equal(f.calls[0].init.headers["x-api-key"], "test-key");
-	assert.deepEqual(JSON.parse(f.calls[1].init.body), { ids: [ASSET], force: true });
+	assert.equal(f.calls[1].init.headers["x-api-key"], "test-key");
+	assert.deepEqual(JSON.parse(f.calls[2].init.body), { ids: [ASSET], force: true });
 	assert.deepEqual(fs.readdirSync(path.join(stateDir, "tmp")), []);
 });
 
@@ -232,28 +282,28 @@ test("a 60 fps video is normalized: ffmpeg under nice, upload, then delete, then
 test("a Live Photo clip above 30 fps is left alone until its still's webhook, then replaced and paired", async (t) => {
 	const log = quiet(t);
 	const f = immichOk({
-		[`GET /api/assets/${ASSET}`]: () => ({ body: { originalPath: "/data/upload/x/clip.mov" } }),
+		...assetRoute(STILL, STILL_ASSET),
 		[`PATCH /api/assets/${STILL}`]: () => ({ body: {} }),
 	});
 	const { gate, stateDir } = makeGate(t, { exec: fakeExec(fps("60", "yuv420p", "1B2C-CID\n")), fetch: f });
-	gate.enqueue(videoEvent().data.asset);
+	gate.enqueue(ASSET);
 	await gate.whenIdle();
-	assert.equal(f.calls.length, 0);
+	assert.deepEqual(methods(f), ["GET"]);
 	assert.equal(fs.existsSync(path.join(stateDir, "confirmed.json")), false);
 	assert.match(log.log.join("\n"), /waiting for its still/);
 
-	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
+	gate.enqueue(STILL);
 	await gate.whenIdle();
-	assert.deepEqual(f.calls.map((c) => c.method), ["GET", "POST", "DELETE", "PATCH", "PUT"]);
+	assert.deepEqual(methods(f), ["GET", "GET", "GET", "POST", "DELETE", "PATCH", "PUT"]);
 	assert.deepEqual(log.error, []);
 });
 
-test("upload metadata falls back to now and the file name when the payload has none", async (t) => {
+test("upload metadata falls back to now and the file name when Immich gives none", async (t) => {
 	quiet(t);
-	const { gate, fetch: f, clock } = makeGate(t, { exec: fakeExec(fps("60")), fetch: immichOk() });
-	gate.enqueue({ id: ASSET, type: "VIDEO", originalPath: "/data/x.mp4" });
+	const { gate, fetch: f, clock } = makeGate(t, { exec: fakeExec(fps("60")), fetch: immichOk(assetRoute(ASSET, { type: "VIDEO", originalPath: "/data/x.mp4" })) });
+	gate.enqueue(ASSET);
 	await gate.whenIdle();
-	const form = f.calls[0].init.body;
+	const form = f.calls[1].init.body;
 	assert.equal(form.get("filename"), `${ASSET}-normalized.mp4`);
 	assert.equal(form.get("fileCreatedAt"), new Date(form.get("fileCreatedAt")).toISOString());
 	assert.ok(clock.ms > 0);
@@ -265,7 +315,7 @@ test("the original is never deleted when the upload fails", async (t) => {
 		exec: fakeExec(fps("60")),
 		fetch: immichOk({ "POST /api/assets": () => ({ status: 500, body: "disk full" }) }),
 	});
-	gate.enqueue(videoEvent().data.asset);
+	gate.enqueue(ASSET);
 	await gate.whenIdle();
 	assert.equal(f.calls.filter((c) => c.method === "DELETE").length, 0);
 	assert.equal(f.calls.filter((c) => c.method === "POST").length, 3);
@@ -280,7 +330,7 @@ test("a failed attempt leaves no normalized file in tmp/", async (t) => {
 		exec: fakeExec(fps("60")),
 		fetch: immichOk({ "POST /api/assets": () => ({ status: 500, body: "x" }) }),
 	});
-	gate.enqueue(videoEvent().data.asset);
+	gate.enqueue(ASSET);
 	await gate.whenIdle();
 	assert.deepEqual(fs.readdirSync(path.join(stateDir, "tmp")), []);
 });
@@ -288,11 +338,11 @@ test("a failed attempt leaves no normalized file in tmp/", async (t) => {
 test("an ffprobe error or odd output is retried three times, then the asset is left to Immich", async (t) => {
 	for (const [script, why] of [[{ ffprobe: () => ({ error: new Error("probe died") }) }, /failed: probe died/], [fps("N/A\n"), /unexpected ffprobe output/]]) {
 		const log = quiet(t);
-		const { gate, exec, fetch: f } = makeGate(t, { exec: fakeExec(script) });
-		gate.enqueue(videoEvent().data.asset);
+		const { gate, exec, fetch: f } = makeGate(t, { exec: fakeExec(script), fetch: immich() });
+		gate.enqueue(ASSET);
 		await gate.whenIdle();
 		assert.equal(exec.calls.length, 3);
-		assert.equal(f.calls.length, 0);
+		assert.deepEqual(methods(f), ["GET", "GET", "GET"]);
 		assert.match(log.error.join("\n"), why);
 		t.mock.restoreAll();
 	}
@@ -302,7 +352,7 @@ test("a delete or job trigger failure is retried and logged", async (t) => {
 	for (const [route, text] of [["DELETE /api/assets", /delete failed: 403/], ["PUT /api/jobs/videoConversion", /job trigger failed: 403/]]) {
 		const log = quiet(t);
 		const { gate } = makeGate(t, { exec: fakeExec(fps("60")), fetch: immichOk({ [route]: () => ({ status: 403, body: "no" }) }) });
-		gate.enqueue(videoEvent().data.asset);
+		gate.enqueue(ASSET);
 		await gate.whenIdle();
 		assert.match(log.error.join("\n"), text);
 		t.mock.restoreAll();
@@ -311,14 +361,13 @@ test("a delete or job trigger failure is retried and logged", async (t) => {
 
 test("a duplicate webhook for a queued asset is ignored; after it finished, a new one runs again", async (t) => {
 	const log = quiet(t);
-	const { gate, exec } = makeGate(t, { exec: fakeExec(fps("30")) });
-	const asset = videoEvent().data.asset;
-	gate.enqueue(asset);
-	gate.enqueue(asset);
+	const { gate, exec } = makeGate(t, { exec: fakeExec(fps("30")), fetch: immich() });
+	gate.enqueue(ASSET);
+	gate.enqueue(ASSET);
 	await gate.whenIdle();
 	assert.equal(exec.calls.length, 2);
 	assert.match(log.log.join("\n"), /already queued\/in-flight/);
-	gate.enqueue(asset);
+	gate.enqueue(ASSET);
 	await gate.whenIdle();
 	assert.equal(exec.calls.length, 4);
 });
@@ -334,8 +383,10 @@ test("assets are processed one at a time, in order", async (t) => {
 		running++; most = Math.max(most, running); if (!format) order.push(args.at(-1));
 		setTimeout(() => { running--; cb(null, format ? "yuv420p" : "30", ""); }, 5);
 	};
-	const { gate } = makeGate(t, { exec: { fn: slowProbe, calls: exec.calls } });
-	for (const id of ["1", "2", "3"]) gate.enqueue({ id: `${ASSET.slice(0, -1)}${id}`, type: "VIDEO", originalPath: `/data/${id}` });
+	const ids = ["1", "2", "3"].map((n) => `${ASSET.slice(0, -1)}${n}`);
+	const routes = Object.assign({}, ...ids.map((id) => assetRoute(id, { type: "VIDEO", originalPath: `/data/${id.slice(-1)}` })));
+	const { gate } = makeGate(t, { exec: { fn: slowProbe, calls: exec.calls }, fetch: fakeFetch(routes) });
+	for (const id of ids) gate.enqueue(id);
 	await gate.whenIdle();
 	assert.equal(most, 1);
 	assert.deepEqual(order.map((p) => p.slice(-1)), ["1", "2", "3"]);
@@ -345,11 +396,12 @@ test("a live photo still: the clip is found via Immich, normalized and re-paired
 	quiet(t);
 	const exec = fakeExec(fps("60"));
 	const f = immichOk({
-		[`GET /api/assets/${ASSET}`]: () => ({ body: { originalPath: "/data/upload/x/clip.mov", originalFileName: "IMG_1.MOV", fileCreatedAt: "c2", fileModifiedAt: "m2" } }),
+		...assetRoute(STILL, STILL_ASSET),
+		...assetRoute(ASSET, { originalPath: "/data/upload/x/clip.mov", originalFileName: "IMG_1.MOV", fileCreatedAt: "c2", fileModifiedAt: "m2" }),
 		[`PATCH /api/assets/${STILL}`]: () => ({ body: {} }),
 	});
 	const { gate, libraryDir } = makeGate(t, { exec, fetch: f });
-	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
+	gate.enqueue(STILL);
 	await gate.whenIdle();
 	assert.ok(exec.calls.every((c) => c[0] === "ffprobe" || c[0] === "nice"), "only ffprobe, and ffmpeg under nice, run");
 	assert.equal(exec.calls.find((c) => c[0] === "ffprobe")[1].at(-1), `${libraryDir}/upload/x/clip.mov`);
@@ -359,21 +411,11 @@ test("a live photo still: the clip is found via Immich, normalized and re-paired
 	assert.deepEqual(JSON.parse(patch.init.body), { livePhotoVideoId: NEW_ASSET });
 });
 
-test("a live photo clip id that is not a UUID never reaches Immich", async (t) => {
-	const log = quiet(t);
-	const f = fakeFetch();
-	const { gate } = makeGate(t, { fetch: f });
-	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: "../x" });
-	await gate.whenIdle();
-	assert.equal(f.calls.length, 0);
-	assert.match(log.error.join("\n"), /invalid asset id/);
-});
-
 test("a live photo clip with no originalPath is retried and logged, and nothing is changed", async (t) => {
 	const log = quiet(t);
-	const f = fakeFetch({ [`GET /api/assets/${ASSET}`]: () => ({ body: {} }) });
+	const f = fakeFetch({ ...assetRoute(STILL, STILL_ASSET), ...assetRoute(ASSET, {}) });
 	const { gate, exec } = makeGate(t, { fetch: f });
-	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
+	gate.enqueue(STILL);
 	await gate.whenIdle();
 	assert.match(log.error.join("\n"), /attempt 3\/3 failed: no originalPath found/);
 	assert.equal(exec.calls.length, 0);
@@ -382,9 +424,9 @@ test("a live photo clip with no originalPath is retried and logged, and nothing 
 
 test("a live photo whose asset lookup fails is retried and logged", async (t) => {
 	const log = quiet(t);
-	const f = fakeFetch({ [`GET /api/assets/${ASSET}`]: () => ({ status: 404, body: "" }) });
+	const f = fakeFetch({ ...assetRoute(STILL, STILL_ASSET), [`GET /api/assets/${ASSET}`]: () => ({ status: 404, body: "" }) });
 	const { gate } = makeGate(t, { fetch: f });
-	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
+	gate.enqueue(STILL);
 	await gate.whenIdle();
 	assert.match(log.error.join("\n"), new RegExp(`GET /api/assets/${ASSET} failed: 404`));
 });
@@ -392,11 +434,12 @@ test("a live photo whose asset lookup fails is retried and logged", async (t) =>
 test("a failed re-pairing is retried and logged", async (t) => {
 	const log = quiet(t);
 	const f = immichOk({
-		[`GET /api/assets/${ASSET}`]: () => ({ body: { originalPath: "/data/v.mov" } }),
+		...assetRoute(STILL, STILL_ASSET),
+		...assetRoute(ASSET, { originalPath: "/data/v.mov" }),
 		[`PATCH /api/assets/${STILL}`]: () => ({ status: 400, body: "bad" }),
 	});
 	const { gate } = makeGate(t, { exec: fakeExec(fps("60")), fetch: f });
-	gate.enqueue({ id: STILL, type: "IMAGE", livePhotoVideoId: ASSET });
+	gate.enqueue(STILL);
 	await gate.whenIdle();
 	assert.match(log.error.join("\n"), /live photo re-pairing failed: 400 bad/);
 });

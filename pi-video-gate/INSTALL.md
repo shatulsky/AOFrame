@@ -11,7 +11,10 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
 2. **fps normalization** - a second Immich `AssetCreate` webhook (separate from
    the frame's existing one) triggers this service to check any new video's
    frame rate and re-encode to 30fps if needed, outside Immich entirely (Immich
-   itself has no fps-cap option at any settings level). The re-encode tonemaps
+   itself has no fps-cap option at any settings level). The webhook has no
+   authentication, so the gate takes only the asset id from its body (a body with
+   an id that is not a UUID gets 400). It reads the type, the file path and the Live
+   Photo clip from `GET /api/assets/{id}`. The re-encode tonemaps
    an HDR (PQ or HLG) source to BT.709 (needs an ffmpeg with `zscale`). A video of 30fps or less
    that is not 8-bit 4:2:0 (10-bit, HDR) is left to Immich's own transcode: the
    gate does not serve its original, and gives 404 until the transcode exists.
