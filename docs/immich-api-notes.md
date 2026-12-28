@@ -18,22 +18,27 @@ for the gitignored-config pattern this app uses.
 
 ## Listing / searching assets
 
-`POST /api/search/metadata` — body is `{"size": <pageSize>, "page": <pageNum>, ...filters}`.
+`POST /api/search/metadata` — body is
+`{"size": <pageSize>, "filter": {"type": {"eq": "IMAGE"}}, "cursor": <nextCursor of the last response>}`.
+The first request has no `cursor`. Stop when `assets.nextCursor` is null.
 
-Two gotchas:
-1. **`nextPage` in the response is a string** (e.g. `"2"`) but the
-   request body's `page` field must be a **number**. Passing the string
-   straight back on the next loop iteration 400s with
-   `"Invalid input: expected number, received string"` — always
-   `Number(nextPage)`.
-2. **Asset dimensions are plain `item.width` / `item.height`** on each
+Three gotchas:
+1. **Cursor paging needs the `filter` shape.** Immich has two request
+   shapes. The old flat fields (`type`, `page`, ...) are deprecated and
+   answer with `nextPage` only: `nextCursor` is always null. A request with
+   both a flat field and `filter` or `cursor` gets a 400 (`"Deprecated
+   field type cannot be combined with cursor"`). So send `filter` on the
+   first request too.
+2. **The `filter` shape also returns trashed assets**; the flat shape did
+   not. Drop `isTrashed` items in the client.
+3. **Asset dimensions are plain `item.width` / `item.height`** on each
    returned item — not nested under `item.exifInfo.exifImageWidth/Height`
    as might seem more natural to assume. Getting this wrong doesn't
    error, it just silently returns `undefined`.
 
-Useful filters: `"type": "IMAGE"`/`"VIDEO"` to restrict by asset type,
-`"albumIds": ["<uuid>"]` to restrict to specific albums,
-`"personIds": ["<uuid>"]` to restrict to a specific clustered person.
+Useful fields inside `filter`: `"type": {"eq": "IMAGE"}` (or `"VIDEO"`),
+`"albumIds": {"any": ["<uuid>"]}` to restrict to specific albums,
+`"personIds": {"any": ["<uuid>"]}` to restrict to specific clustered people.
 
 Each returned asset also carries `isTrashed`, `isArchived`,
 `livePhotoVideoId` (non-null on a still with a paired Live Photo motion
@@ -160,8 +165,8 @@ already exists — **dedup is checksum-based, not filename-based**.
 - **Restore via `POST /api/trash/restore/assets`** (not
   `/api/trash/restore` — that bare path 404s), body `{"ids": [...]}`.
 - **No endpoint to list what's in the trash** — use
-  `POST /api/search/metadata` with a `trashedAfter` filter (e.g.
-  `"trashedAfter": "1970-01-01T00:00:00.000Z"` to include everything ever
+  `POST /api/search/metadata` with a `trashedAt` filter (e.g.
+  `"filter": {"trashedAt": {"gte": "1970-01-01T00:00:00.000Z"}}` to include everything ever
   trashed) instead.
 
 ## Webhooks (via the "workflow" system)
