@@ -29,6 +29,7 @@ Facts that make it work:
 
 ## Parallel and serial
 
+- Two measure runs of one checkout can run at the same time. Each `--staged` run has its own report folder `coverage-report/staged.XXXXXX/` (the PASS or FAILED line names it). Gradle builds of `app/` and `npm ci` take turns (`locked` in `measure.sh`): they write into the checkout. A wait counts into the block's time. `scripts/run-all-tests.sh` started by hand takes no lock.
 - `app`: the layers run one after the other. The integration and E2E layers share one emulator, one app data folder and port 8099, so they cannot run in parallel; inside a layer, instrumented tests run one at a time (the AndroidJUnitRunner default). The JVM unit tests have no shared state.
 - `pi-video-gate`, `server`: Node runs the test files in parallel; every test has its own temp folder and a free port.
 - `frame-scripts`: all tests run in parallel (`describe` with `concurrency: true`, async spawn): each has its own temp folder. Serial they took 33 s, because bash starts slowly on Windows; parallel about 10 s.

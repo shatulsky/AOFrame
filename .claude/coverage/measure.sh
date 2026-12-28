@@ -76,8 +76,13 @@ LIVE=0; STAGED=0; ONLY=(); VERBOSE="${VERBOSE:-}"
 for a in "$@"; do
   case "$a" in --live) LIVE=1 ;; --staged) STAGED=1 ;; --verbose) VERBOSE=1 ;; *) ONLY+=("$a") ;; esac
 done
-# --staged writes to its own folder, so a commit keeps the last full report.
-(( STAGED )) && OUT="$OUT/staged"
+# --staged writes to a folder of its own for each run (staged.XXXXXX), so a commit keeps the last full report and
+# two parallel commits do not delete each other's files. Folders of finished runs older than an hour are pruned.
+if (( STAGED )); then
+  mkdir -p "$OUT"
+  find "$OUT" -maxdepth 1 -type d -name 'staged.*' -mmin +60 -exec rm -rf {} + 2>/dev/null || true
+  OUT="$(mktemp -d "$OUT/staged.XXXXXX")"
+fi
 SUMMARY="$OUT/summary.txt"
 cd "$ROOT"
 STAGED_FILES=()
@@ -85,7 +90,10 @@ STAGED_FILES=()
 # The hook's GIT_* variables (GIT_INDEX_FILE and others) point at this repo; a test that runs git in a temporary
 # repository must not inherit them. Only the commit identity stays. Keep this after the staged list above.
 for v in $(compgen -v GIT_); do [[ "$v" == GIT_AUTHOR_* || "$v" == GIT_COMMITTER_* ]] || unset "$v"; done
-rm -rf "$OUT"
+if (( ! STAGED )); then
+  # a full run clears the report folder but keeps the folders of staged runs that may be running now
+  find "$OUT" -mindepth 1 -maxdepth 1 ! -name 'staged.*' -exec rm -rf {} + 2>/dev/null || true
+fi
 mkdir -p "$OUT"
 : > "$SUMMARY"
 RESULTS="$OUT/floor.tsv"
@@ -101,10 +109,33 @@ fi
 # a staged file is one of its PATHs (a folder or a file) or under one). Starts the block's clock.
 # beat NAME: restarts the time limit for this block
 beat() { [[ -n "$BEAT" ]] && printf '%s %s\n%s\n' "$1" "$SECONDS.$RANDOM" "$OUT" > "$BEAT"; return 0; }
+# locked NAME CMD...: runs CMD while it holds the lock NAME, so parallel runs take turns. The system drops the lock
+# when the process ends, also after a kill.
+locked() {
+  local file="$ROOT/.claude/coverage/$1.lock"; shift
+  "$PY" -c '
+import subprocess, sys, time
+f = open(sys.argv[1], "a")
+while True:
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except OSError:
+        time.sleep(1)
+sys.exit(subprocess.run(sys.argv[2:]).returncode)
+' "$file" "$@"
+}
+have_deps() {
+  node -e 'const p=require("./package.json"),fs=require("fs");process.exit(Object.keys({...p.dependencies,...p.devDependencies}).every(n=>fs.existsSync("node_modules/"+n))?0:1)'
+}
 # npm_deps: npm ci in the current folder when a package of package.json is missing (a new worktree)
 npm_deps() {
-  node -e 'const p=require("./package.json"),fs=require("fs");process.exit(Object.keys({...p.dependencies,...p.devDependencies}).every(n=>fs.existsSync("node_modules/"+n))?0:1)' ||
-    npm ci --loglevel=error --no-audit --no-fund
+  have_deps || locked npm "$BASH" -c "$(declare -f have_deps)"'; have_deps || npm ci --loglevel=error --no-audit --no-fund'
 }
 BLOCK_START=$SECONDS
 run() {
@@ -150,7 +181,8 @@ fi
 # must pass and stay within the time budget.
 if (( STAGED )) && run "app-unit" "app"; then
   echo "== app-unit (Gradle, JVM tests)"
-  ( cd app && ./gradlew :app:testDebugUnitTest -q ) | tee "$OUT/app-unit.txt"
+  # locked: two Gradle builds of app/ delete each other's files in app/build
+  ( cd app && locked gradle "$BASH" ./gradlew :app:testDebugUnitTest -q ) | tee "$OUT/app-unit.txt"
   { echo "## app-unit"; echo "JVM unit tests passed (no floor: see notes.md)"; echo; } >> "$SUMMARY"
 fi
 
@@ -160,7 +192,7 @@ fi
 # the merged JaCoCo report of the unit, integration and E2E layers.
 if run "app" "app"; then
   echo "== app (Gradle, unit + integration + E2E on the emulator)"
-  scripts/run-all-tests.sh | tee "$OUT/app.txt"
+  locked gradle "$BASH" scripts/run-all-tests.sh | tee "$OUT/app.txt"
   { echo "## app"; grep -E "^(layer|coverage|total)" "$OUT/app.txt"; echo "(HTML: app/app/build/reports/jacoco/jacocoMergedReport/html/)"; echo; } >> "$SUMMARY"
   floor "app" jacoco "app/app/build/reports/jacoco/jacocoMergedReport/jacocoMergedReport.xml"
 fi
