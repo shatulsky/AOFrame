@@ -92,7 +92,8 @@ STAGED_FILES=()
 for v in $(compgen -v GIT_); do [[ "$v" == GIT_AUTHOR_* || "$v" == GIT_COMMITTER_* ]] || unset "$v"; done
 if (( ! STAGED )); then
   # a full run clears the report folder but keeps the folders of staged runs that may be running now
-  find "$OUT" -mindepth 1 -maxdepth 1 ! -name 'staged.*' -exec rm -rf {} + 2>/dev/null || true
+  mkdir -p "$OUT"
+  find "$OUT" -mindepth 1 -maxdepth 1 ! -name 'staged.*' -exec rm -rf {} +
 fi
 mkdir -p "$OUT"
 : > "$SUMMARY"
@@ -135,7 +136,8 @@ have_deps() {
 }
 # npm_deps: npm ci in the current folder when a package of package.json is missing (a new worktree)
 npm_deps() {
-  have_deps || locked npm "$BASH" -c "$(declare -f have_deps)"'; have_deps || npm ci --loglevel=error --no-audit --no-fund'
+  # the check is under the lock too: during another run's npm ci the package folders exist before they are complete
+  locked npm "$BASH" -c "$(declare -f have_deps)"'; have_deps || npm ci --loglevel=error --no-audit --no-fund'
 }
 BLOCK_START=$SECONDS
 run() {
