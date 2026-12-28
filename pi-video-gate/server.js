@@ -14,6 +14,8 @@
  *    anywhere in its config surface. This service normalizes any
  *    >30fps upload to 30fps itself, outside Immich, then replaces the
  *    asset via Immich's own public API (no source/internals patched).
+ *    An 8-bit HDR upload is replaced the same way, because Immich does
+ *    not transcode for colour transfer alone.
  *
  * Deliberately a single-worker FIFO queue, not per-request handling -
  * a guard against duplicate/concurrent webhook delivery (Immich's own
@@ -279,7 +281,8 @@ function createGate(config, deps = {}) {
 
 		const hostPath = originalDataPath.replace(/^\/data\//, `${LIBRARY_DIR}/`);
 		const fps = await probeFps(hostPath);
-		if (fps <= MAX_ACCEPTABLE_FPS) {
+		const overCap = fps > MAX_ACCEPTABLE_FPS;
+		if (!overCap) {
 			// The frame shows no picture for a 10-bit original. Immich transcodes
 			// every video whose pixel format does not end in "420p" (to 8-bit,
 			// and it tonemaps HDR by default), so only /video's encoded-video
@@ -289,9 +292,13 @@ function createGate(config, deps = {}) {
 				console.log(`[process] ${videoAssetId} is ${pixFmt} - not serving the original, waiting for Immich's transcode`);
 				return;
 			}
-			console.log(`[process] ${videoAssetId} already ${fps.toFixed(2)}fps - no normalization needed`);
-			recordConfirmedSafe(videoAssetId, hostPath);
-			return;
+			// Immich does not transcode for colour transfer alone, so an 8-bit
+			// HDR original is replaced by a tonemapped copy like a fast one.
+			if (!HDR_TRANSFERS.includes(await probeColorTransfer(hostPath))) {
+				console.log(`[process] ${videoAssetId} already ${fps.toFixed(2)}fps - no normalization needed`);
+				recordConfirmedSafe(videoAssetId, hostPath);
+				return;
+			}
 		}
 
 		// An upload sends a Live Photo's clip before the still that names it, so
@@ -303,7 +310,9 @@ function createGate(config, deps = {}) {
 			return;
 		}
 
-		console.log(`[process] ${videoAssetId} is ${fps.toFixed(2)}fps - normalizing to 30fps`);
+		console.log(overCap
+			? `[process] ${videoAssetId} is ${fps.toFixed(2)}fps - normalizing to 30fps`
+			: `[process] ${videoAssetId} is 8-bit HDR - tonemapping to BT.709`);
 		const normalizedPath = path.join(TMP_DIR, `${videoAssetId}-normalized.mp4`);
 		// Upload BEFORE delete, and only delete once the upload is confirmed
 		// - a failure at any point
@@ -312,7 +321,8 @@ function createGate(config, deps = {}) {
 		// failure, too: a failed attempt must not leave a large file in tmp/.
 		let newAssetId;
 		try {
-			await runFfmpeg(hostPath, normalizedPath);
+			// -fpsmax keeps a slower source at its own rate.
+				await runFfmpeg(hostPath, normalizedPath, overCap ? ["-r", "30"] : ["-fpsmax", "30"]);
 			newAssetId = await uploadReplacement(normalizedPath, { originalFileName, fileCreatedAt, fileModifiedAt });
 			await deleteAsset(videoAssetId);
 		} finally {
@@ -411,24 +421,24 @@ function createGate(config, deps = {}) {
 	const FFMPEG_NICE_LEVEL = "15";
 	const FFMPEG_MAX_THREADS = "3";
 
-	// An unreadable tag counts as SDR: the encode itself reports a broken file.
+	// A failed probe must not count as SDR: the original would be served as safe.
 	function probeColorTransfer(filePath) {
-		return new Promise((resolve) => {
+		return new Promise((resolve, reject) => {
 			execFile(
 				"ffprobe",
 				["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", filePath],
-				(error, stdout) => resolve(error ? "" : String(stdout).trim().replace(/,+$/, ""))
+				(error, stdout) => (error ? reject(error) : resolve(String(stdout).trim().replace(/,+$/, "")))
 			);
 		});
 	}
 
-	async function runFfmpeg(inputPath, outputPath) {
+	async function runFfmpeg(inputPath, outputPath, rateArgs) {
 		const toneMap = toneMapFilter(await probeColorTransfer(inputPath));
 		return new Promise((resolve, reject) => {
 			execFile(
 				"nice",
 				["-n", FFMPEG_NICE_LEVEL, "ffmpeg", "-y", "-i", inputPath, "-threads", FFMPEG_MAX_THREADS,
-					"-r", "30", "-vf", `scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2${toneMap}`, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
+					...rateArgs, "-vf", `scale=trunc((iw+1)/2)*2:trunc((ih+1)/2)*2${toneMap}`, "-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "18", "-preset", "veryfast", "-c:a", "copy", outputPath],
 				(error) => (error ? reject(error) : resolve())
 			);
 		});

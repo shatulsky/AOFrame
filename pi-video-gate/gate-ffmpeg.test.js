@@ -26,9 +26,10 @@ function ffmpeg(args) {
 }
 
 // A flat 75 % grey clip encoded as HDR, with white at 203 nits as phones do.
-function makeHdrGrey(file, transfer) {
-	childProcess.execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0xbfbfbf:s=96x64:r=60:d=1",
-		"-vf", `format=gbrpf32le,setparams=color_primaries=bt709:color_trc=bt709:colorspace=gbr,zscale=t=linear,zscale=p=bt2020:t=${transfer}:m=bt2020nc:r=tv:npl=203,format=yuv420p10le`,
+function makeHdrGrey(file, transfer, { fps = 60, pixFmt = "yuv420p10le" } = {}) {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	childProcess.execFileSync("ffmpeg", ["-v", "error", "-y", "-f", "lavfi", "-i", `color=c=0xbfbfbf:s=96x64:r=${fps}:d=1`,
+		"-vf", `format=gbrpf32le,setparams=color_primaries=bt709:color_trc=bt709:colorspace=gbr,zscale=t=linear,zscale=p=bt2020:t=${transfer}:m=bt2020nc:r=tv:npl=203,format=${pixFmt}`,
 		"-c:v", "libx264", file]);
 }
 
@@ -113,7 +114,6 @@ for (const transfer of ["arib-std-b67", "smpte2084"]) {
 		const { fetch, uploads } = immich();
 		const g = makeGate(t, { exec: realExec, fetch });
 		const source = path.join(g.libraryDir, "upload", "clip.mp4");
-		fs.mkdirSync(path.dirname(source), { recursive: true });
 		makeHdrGrey(source, transfer);
 		g.gate.enqueue(ASSET);
 		await g.gate.whenIdle();
@@ -123,6 +123,35 @@ for (const transfer of ["arib-std-b67", "smpte2084"]) {
 		const grey = greyOf(file);
 		assert.equal(grey.transfer, "bt709");
 		assert.ok(Math.abs(grey.luma - 180) <= 6, `luma ${grey.luma}`);
+	});
+}
+
+// Immich does not transcode for the transfer alone, so the gate must not serve
+// such an original. The frame rate is under the cap and stays.
+for (const transfer of ["arib-std-b67", "smpte2084"]) {
+	test(`a 25 fps 8-bit HDR upload (${transfer}) is replaced by a tonemapped BT.709 copy`, { skip }, async (t) => {
+		const lines = quiet(t);
+		const { fetch, uploads } = immich();
+		const g = makeGate(t, { exec: realExec, fetch });
+		const source = path.join(g.libraryDir, "upload", "clip.mp4");
+		makeHdrGrey(source, transfer, { fps: 25, pixFmt: "yuv420p" });
+		assert.equal(streams(source).video.pix_fmt, "yuv420p");
+		assert.equal(greyOf(source).transfer, transfer);
+		g.gate.enqueue(ASSET);
+		await g.gate.whenIdle();
+		assert.deepEqual(lines.error, []);
+		assert.equal(fs.existsSync(path.join(g.stateDir, "confirmed.json")), false);
+		assert.equal(uploadedStreams({ g, uploads }).video.avg_frame_rate, "25/1");
+		const grey = greyOf(path.join(g.root, "uploaded.mp4"));
+		assert.equal(grey.transfer, "bt709");
+		assert.ok(Math.abs(grey.luma - 180) <= 6, `luma ${grey.luma}`);
+
+		// The replacement's own webhook finds it safe: no second replacement.
+		fs.writeFileSync(source, uploads[0]);
+		g.gate.enqueue(ASSET);
+		await g.gate.whenIdle();
+		assert.equal(uploads.length, 1);
+		assert.ok(fs.existsSync(path.join(g.stateDir, "confirmed.json")));
 	});
 }
 
