@@ -127,17 +127,17 @@ test("gate: a 64-bit box size is read", async (t) => {
 test("gate: a confirmed-safe original is served when Immich made no encoded file", async (t) => {
 	const { gate, stateDir, root } = makeGate(t);
 	const original = path.join(root, "orig.mp4");
-	fs.writeFileSync(original, "ORIGINAL");
+	fs.writeFileSync(original, mp4("ORIGINAL"));
 	fs.writeFileSync(path.join(stateDir, "confirmed.json"), JSON.stringify({ [ASSET]: original }));
 	const url = await listen(t, gate.app);
-	assert.equal(await (await fetch(`${url}/video/${ASSET}`)).text(), "ORIGINAL");
+	assert.equal(await (await fetch(`${url}/video/${ASSET}`)).text(), String(mp4("ORIGINAL")));
 });
 
 test("gate: the encoded file wins over the confirmed original", async (t) => {
 	const g = makeGate(t);
 	const { gate, stateDir, root } = g;
 	writeEncoded(g);
-	fs.writeFileSync(path.join(root, "orig.mp4"), "ORIGINAL");
+	fs.writeFileSync(path.join(root, "orig.mp4"), mp4("ORIGINAL"));
 	fs.writeFileSync(path.join(stateDir, "confirmed.json"), JSON.stringify({ [ASSET]: path.join(root, "orig.mp4") }));
 	const url = await listen(t, gate.app);
 	assert.deepEqual(Buffer.from(await (await fetch(`${url}/video/${ASSET}`)).arrayBuffer()), mp4("ENCODED"));
@@ -154,10 +154,10 @@ test("gate: no library id folder still serves a confirmed original, and logs the
 	const log = quiet(t);
 	const { gate, stateDir, root, libraryDir } = makeGate(t);
 	fs.rmSync(path.join(libraryDir, "encoded-video", "lib-1"), { recursive: true });
-	fs.writeFileSync(path.join(root, "orig.mp4"), "ORIGINAL");
+	fs.writeFileSync(path.join(root, "orig.mp4"), mp4("ORIGINAL"));
 	fs.writeFileSync(path.join(stateDir, "confirmed.json"), JSON.stringify({ [ASSET]: path.join(root, "orig.mp4") }));
 	const url = await listen(t, gate.app);
-	assert.equal(await (await fetch(`${url}/video/${ASSET}`)).text(), "ORIGINAL");
+	assert.equal(await (await fetch(`${url}/video/${ASSET}`)).text(), String(mp4("ORIGINAL")));
 	assert.match(log.error.join("\n"), /no library id directory/);
 });
 
@@ -166,6 +166,18 @@ test("gate: a broken confirmed.json reads as empty", async (t) => {
 	fs.writeFileSync(path.join(stateDir, "confirmed.json"), "{oops");
 	const url = await listen(t, gate.app);
 	assert.equal((await fetch(`${url}/video/${ASSET}`)).status, 404);
+});
+
+test("gate: a confirmed original without moov is 404, and the log names it", async (t) => {
+	const log = quiet(t);
+	const { gate, stateDir, root } = makeGate(t);
+	const original = path.join(root, "orig.mp4");
+	fs.writeFileSync(original, Buffer.concat([box("ftyp", "isom"), box("mdat", "MEDIA")]));
+	fs.writeFileSync(path.join(stateDir, "confirmed.json"), JSON.stringify({ [ASSET]: original }));
+	const url = await listen(t, gate.app);
+	assert.equal((await fetch(`${url}/video/${ASSET}`)).status, 404);
+	assert.equal((await fetch(`${url}/video/${ASSET}`, { method: "HEAD" })).status, 404);
+	assert.match(log.warn.join("\n"), new RegExp(`${ASSET}.*incomplete`));
 });
 
 // --- B. webhook and queue -------------------------------------------------
