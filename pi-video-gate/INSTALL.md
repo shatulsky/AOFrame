@@ -26,6 +26,8 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
    replace a clip that has Apple's content identifier when the clip's own webhook
    comes: it replaces and pairs it on the webhook of the still. With no such
    webhook the clip stays as it is.
+   The gate starts no Immich job: Immich queues its own transcode for every
+   upload, the replacement included (checked on a local v4.0.1).
 3. **Webcam clip capture** (`GET /webcam/clips`, `GET /webcam/clip/:id`) - grabs a
    fresh ~30s clip from each configured live webcam every 30 minutes (skipping
    the whole cycle while the frame is in its night-mode sleep window, if
@@ -47,11 +49,9 @@ Standalone sidecar service, sitting between Immich and the frame. Three jobs:
   container) - `which ffmpeg` to confirm.
 - `docker` CLI access for whichever user runs this, if deploying via Docker
   (see docker-compose.yml).
-- An Immich API key with admin scope and `asset.read` (needed for `/api/system-config`-adjacent
-  admin calls like the job trigger) - create one via Immich's web UI, **Account
-  Settings -> API Keys -> New API Key**. Can reuse the same key already
-  provisioned for the native app's `immich-secrets.json` if you'd rather not
-  create a second one - it already has the needed scope.
+- An Immich API key with `asset.read`, `asset.upload`, `asset.update` and `asset.delete`
+  (no job permission: Immich transcodes each upload by itself) - create one via Immich's web UI, **Account
+  Settings -> API Keys -> New API Key**. Give the gate its own key.
 
 ## Install
 
@@ -151,12 +151,11 @@ IMMICH_LIVE=1 node --test immich-live.test.js
 
 It uploads a small still and clip of its own, pairs them, and runs the gate on
 them as on a Live Photo, the clip's own webhook first: the path lookup, the normalization, the upload, the
-delete by id, the pairing and the video conversion job. Then it deletes by id
+delete by id and the pairing. Then it deletes by id
 the assets that it created. It takes about 40 s, mostly the two 15 s waits for
 the deployed gate (`IMMICH_LIVE_SETTLE_MS`). The test assets can show on the
-frame until its next sync. The job takes only the videos with no transcoded
-file (the gate itself forces all of them). The check does not cover the webhook
-payload.
+frame until its next sync. The check does not cover the webhook
+payload or Immich's transcode.
 
 ## Revert / uninstall
 

@@ -64,14 +64,9 @@ test("the gate replaces a Live Photo clip in a real Immich", { skip, timeout: 18
 		for (const id of created) assert.ok(await isGone(id), `the test asset ${id} is still in Immich: delete it by hand`);
 	});
 
-	// The gate's own calls, recorded. The one change: its forced video
-	// conversion transcodes the whole library again, so here it takes only
-	// the missing ones.
-	const jobCalls = [];
+	// The gate's own calls, recorded.
 	const gateFetch = async (url, init = {}) => {
-		const isJob = url.endsWith("/api/jobs/videoConversion");
-		const response = await fetch(url, isJob ? { ...init, body: JSON.stringify({ ...JSON.parse(init.body), force: false }) } : init);
-		if (isJob) jobCalls.push(response.status);
+		const response = await fetch(url, init);
 		if (init.method === "POST" && url === `${base}/api/assets` && response.ok) {
 			const upload = await response.clone().json();
 			if (upload.status === "created") created.push(upload.id);
@@ -137,5 +132,4 @@ test("the gate replaces a Live Photo clip in a real Immich", { skip, timeout: 18
 	assert.equal(new Date(newClip.fileCreatedAt).toISOString(), takenAt, "the replacement lost the capture date");
 	assert.equal((await getAsset(stillId)).livePhotoVideoId, newClipId, "the still is not paired with the replacement");
 	assert.ok(await isGone(clipId), "the replaced clip is still in Immich");
-	assert.ok(jobCalls.length === 1 && jobCalls[0] < 300, `video conversion job: ${jobCalls}`);
 });

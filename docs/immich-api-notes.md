@@ -266,6 +266,11 @@ async-transcode backend needs an explicit "confirmed ready" gate — don't
 cache on a plain 200, gate on the specific evidence that the *real*
 processed output exists.
 
+**An upload needs no job trigger.** Immich queues its own transcode for every
+new asset, a replacement upload too (checked on v4.0.1). `PUT
+/api/jobs/videoConversion` with `force: true` transcodes the whole library
+again, and Immich answers 400 to a second start while the job runs.
+
 **Re-encoding a Live Photo's motion clip strips the Live Photo linking
 metadata.** If your pipeline re-encodes video assets (e.g. an fps-cap
 sidecar), re-pair via `PUT /api/assets/{stillId} -d '{"livePhotoVideoId": "<newVideoId>"}'`

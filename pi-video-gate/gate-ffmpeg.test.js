@@ -66,7 +66,6 @@ function immich() {
 			return { body: { id: NEW_ASSET } };
 		},
 		"DELETE /api/assets": () => ({}),
-		"PUT /api/jobs/videoConversion": () => ({}),
 	});
 	return { fetch, uploads };
 }

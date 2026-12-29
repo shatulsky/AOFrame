@@ -343,19 +343,19 @@ function createGate(config, deps = {}) {
 		// already-uploaded video). The fix is a separate call: PATCH
 		// /api/assets/{stillId} with the new video's id in the body -
 		// confirmed live to correctly restore the pairing.
-		// The old clip is gone now, so a run from the start cannot redo what
-		// follows: each step is retried alone.
+		// The old clip is gone now, so a run from the start cannot redo the
+		// pairing: it is retried alone.
 		if (isLivePhotoStill) {
 			await withRetry(id, async () => {
 				await setLivePhotoPairing(id, newAssetId);
 				console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-paired as ${id}'s Live Photo clip`);
 			}, `${newAssetId} is not paired with its still`);
+		} else {
+			console.log(`[process] ${videoAssetId} replaced with ${newAssetId}`);
 		}
-
-		await withRetry(id, async () => {
-			await triggerVideoConversion();
-			console.log(`[process] ${videoAssetId} replaced with ${newAssetId} - re-transcode triggered`);
-		}, `no re-transcode triggered for ${newAssetId}`);
+		// No videoConversion job trigger: Immich queues its own transcode for
+		// every upload. The job takes the whole library, and Immich refuses a
+		// second start while it runs.
 	}
 
 	// Apple's tag that links a Live Photo's clip and still; "" when there is none.
@@ -494,15 +494,6 @@ function createGate(config, deps = {}) {
 			body: JSON.stringify({ ids: [assetId], force: true }),
 		});
 		if (!response.ok) throw new Error(`delete failed: ${response.status} ${await response.text()}`);
-	}
-
-	async function triggerVideoConversion() {
-		const response = await fetch(`${IMMICH_BASE_URL}/api/jobs/videoConversion`, {
-			method: "PUT",
-			headers: { "x-api-key": API_KEY, "Content-Type": "application/json" },
-			body: JSON.stringify({ command: "start", force: true }),
-		});
-		if (!response.ok) throw new Error(`job trigger failed: ${response.status}`);
 	}
 
 	// --- C. Webcam clip capture --------------------------------------------
